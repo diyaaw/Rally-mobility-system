@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, Field, validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 from app.models.enums import SuggestionStatus
 
@@ -11,8 +11,9 @@ class DestinationSuggestionCreate(BaseModel):
     """Payload for creating a new destination suggestion."""
     name: str = Field(..., min_length=1, max_length=255)
 
-    @validator("name")
-    def name_not_blank(cls, v):
+    @field_validator("name")
+    @classmethod
+    def name_not_blank(cls, v: str) -> str:
         if not v.strip():
             raise ValueError("name cannot be empty or whitespace")
         return v
@@ -45,15 +46,17 @@ class DestinationSuggestionReview(BaseModel):
     status: SuggestionStatus = Field(...)
     rejection_reason: Optional[str] = None
 
-    @validator("status")
-    def check_status_allowed(cls, v):
+    @field_validator("status")
+    @classmethod
+    def check_status_allowed(cls, v: SuggestionStatus) -> SuggestionStatus:
         if v not in (SuggestionStatus.APPROVED, SuggestionStatus.REJECTED):
             raise ValueError("status must be APPROVED or REJECTED")
         return v
 
-    @validator("rejection_reason", always=True)
-    def require_reason_if_rejected(cls, v, values):
-        status = values.get("status")
+    @field_validator("rejection_reason")
+    @classmethod
+    def require_reason_if_rejected(cls, v: Optional[str], info: ValidationInfo) -> Optional[str]:
+        status = info.data.get("status") if info.data else None
         if status == SuggestionStatus.REJECTED:
             if not v or not v.strip():
                 raise ValueError("rejection_reason required when status is REJECTED")

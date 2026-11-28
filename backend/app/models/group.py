@@ -24,23 +24,11 @@ class Group(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     destination_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     destination = mapped_column(Geography(geometry_type="POINT", srid=4326), nullable=True)
-    meetup_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
-    meetup_location = mapped_column(Geography(geometry_type="POINT", srid=4326), nullable=True)
-    journey_mode: Mapped[JourneyMode] = mapped_column(
-        SQLEnum(JourneyMode, name="journey_mode", native_enum=False),
-        default=JourneyMode.DIRECT_DESTINATION,
-        nullable=False,
-    )
-    session_status: Mapped[SessionStatus] = mapped_column(
-        SQLEnum(SessionStatus, name="session_status", native_enum=False),
-        default=SessionStatus.CREATED,
-        nullable=False,
-    )
     status: Mapped[GroupStatus] = mapped_column(
         SQLEnum(GroupStatus, name="group_status"), default=GroupStatus.ACTIVE, nullable=False
     )
 
-    # ---- Phase 1 new fields ----
+    # ---- Journey & Meetup fields ----
     journey_mode: Mapped[JourneyMode] = mapped_column(
         SQLEnum(JourneyMode, name="journeymode"), nullable=False, default=JourneyMode.DIRECT_DESTINATION
     )

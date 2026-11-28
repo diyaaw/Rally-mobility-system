@@ -15,6 +15,7 @@ ALTER TABLE IF EXISTS public.intelligence_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.user_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.alerts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.notifications ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.destination_suggestions ENABLE ROW LEVEL SECURITY;
 
 -- ------------------------------------------------------------------------------
 -- Helper function to check active group membership efficiently
@@ -24,11 +25,34 @@ RETURNS boolean
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
+SET search_path = public, pg_temp
 AS $$
   SELECT EXISTS (
     SELECT 1 FROM public.group_members gm
     WHERE gm.group_id = p_group_id
       AND gm.user_id = auth.uid()
+      AND gm.status = 'ACTIVE'
+  );
+$$;
+
+-- ------------------------------------------------------------------------------
+-- Helper function to check active group leader role efficiently
+-- ------------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.is_group_leader(p_group_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.groups g
+    WHERE g.id = p_group_id AND g.leader_id = auth.uid()
+  ) OR EXISTS (
+    SELECT 1 FROM public.group_members gm
+    WHERE gm.group_id = p_group_id
+      AND gm.user_id = auth.uid()
+      AND gm.role = 'LEADER'
       AND gm.status = 'ACTIVE'
   );
 $$;
@@ -41,6 +65,7 @@ RETURNS boolean
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
+SET search_path = public, pg_temp
 AS $$
   SELECT EXISTS (
     SELECT 1 FROM public.trips t
@@ -48,6 +73,23 @@ AS $$
     WHERE t.id = p_trip_id
       AND gm.user_id = auth.uid()
       AND gm.status = 'ACTIVE'
+  );
+$$;
+
+-- ------------------------------------------------------------------------------
+-- Helper function to check active trip leader role efficiently
+-- ------------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.is_active_trip_leader(p_trip_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.trips t
+    WHERE t.id = p_trip_id
+      AND public.is_group_leader(t.group_id)
   );
 $$;
 
@@ -81,21 +123,17 @@ CREATE POLICY "user_settings_own_all" ON public.user_settings
 DROP POLICY IF EXISTS "groups_member_read" ON public.groups;
 CREATE POLICY "groups_member_read" ON public.groups
   FOR SELECT USING (
-    created_by = auth.uid() OR public.is_active_group_member(id)
+    leader_id = auth.uid() OR public.is_active_group_member(id)
   );
 
-DROP POLICY IF EXISTS "groups_creator_insert" ON public.groups;
-CREATE POLICY "groups_creator_insert" ON public.groups
-  FOR INSERT WITH CHECK (created_by = auth.uid());
+DROP POLICY IF EXISTS "groups_leader_insert" ON public.groups;
+CREATE POLICY "groups_leader_insert" ON public.groups
+  FOR INSERT WITH CHECK (leader_id = auth.uid());
 
 DROP POLICY IF EXISTS "groups_leader_update" ON public.groups;
 CREATE POLICY "groups_leader_update" ON public.groups
-  FOR UPDATE USING (
-    created_by = auth.uid() OR EXISTS (
-      SELECT 1 FROM public.group_members gm
-      WHERE gm.group_id = id AND gm.user_id = auth.uid() AND gm.role = 'LEADER' AND gm.status = 'ACTIVE'
-    )
-  );
+  FOR UPDATE USING (public.is_group_leader(id))
+  WITH CHECK (public.is_group_leader(id));
 
 -- ==============================================================================
 -- 5. GROUP_MEMBERS
@@ -110,12 +148,16 @@ DROP POLICY IF EXISTS "group_members_join" ON public.group_members;
 CREATE POLICY "group_members_join" ON public.group_members
   FOR INSERT WITH CHECK (user_id = auth.uid());
 
-DROP POLICY IF EXISTS "group_members_self_or_leader_update" ON public.group_members;
-CREATE POLICY "group_members_self_or_leader_update" ON public.group_members
+DROP POLICY IF EXISTS "group_members_update" ON public.group_members;
+CREATE POLICY "group_members_update" ON public.group_members
   FOR UPDATE USING (
-    user_id = auth.uid() OR EXISTS (
-      SELECT 1 FROM public.group_members gm
-      WHERE gm.group_id = group_id AND gm.user_id = auth.uid() AND gm.role = 'LEADER' AND gm.status = 'ACTIVE'
+    user_id = auth.uid() OR public.is_group_leader(group_id)
+  )
+  WITH CHECK (
+    public.is_group_leader(group_id)
+    OR (
+      user_id = auth.uid()
+      AND role != 'LEADER'
     )
   );
 
@@ -126,10 +168,10 @@ DROP POLICY IF EXISTS "trips_member_read" ON public.trips;
 CREATE POLICY "trips_member_read" ON public.trips
   FOR SELECT USING (public.is_active_group_member(group_id));
 
-DROP POLICY IF EXISTS "trips_member_write" ON public.trips;
-CREATE POLICY "trips_member_write" ON public.trips
-  FOR ALL USING (public.is_active_group_member(group_id))
-  WITH CHECK (public.is_active_group_member(group_id));
+DROP POLICY IF EXISTS "trips_leader_write" ON public.trips;
+CREATE POLICY "trips_leader_write" ON public.trips
+  FOR ALL USING (public.is_group_leader(group_id))
+  WITH CHECK (public.is_group_leader(group_id));
 
 -- ==============================================================================
 -- 7. ROUTES
@@ -140,8 +182,8 @@ CREATE POLICY "routes_member_read" ON public.routes
 
 DROP POLICY IF EXISTS "routes_leader_write" ON public.routes;
 CREATE POLICY "routes_leader_write" ON public.routes
-  FOR ALL USING (public.is_active_trip_member(trip_id))
-  WITH CHECK (public.is_active_trip_member(trip_id));
+  FOR ALL USING (public.is_active_trip_leader(trip_id))
+  WITH CHECK (public.is_active_trip_leader(trip_id));
 
 -- ==============================================================================
 -- 8. TRIP_LOCATIONS
@@ -194,3 +236,30 @@ CREATE POLICY "notifications_own_read" ON public.notifications
 DROP POLICY IF EXISTS "notifications_own_update" ON public.notifications;
 CREATE POLICY "notifications_own_update" ON public.notifications
   FOR UPDATE USING (user_id = auth.uid());
+
+-- ==============================================================================
+-- 12. DESTINATION_SUGGESTIONS
+-- ==============================================================================
+DROP POLICY IF EXISTS "destination_suggestions_member_read" ON public.destination_suggestions;
+CREATE POLICY "destination_suggestions_member_read" ON public.destination_suggestions
+  FOR SELECT USING (public.is_active_group_member(group_id));
+
+DROP POLICY IF EXISTS "destination_suggestions_member_insert" ON public.destination_suggestions;
+CREATE POLICY "destination_suggestions_member_insert" ON public.destination_suggestions
+  FOR INSERT WITH CHECK (
+    suggested_by = auth.uid() AND public.is_active_group_member(group_id)
+  );
+
+DROP POLICY IF EXISTS "destination_suggestions_leader_update" ON public.destination_suggestions;
+CREATE POLICY "destination_suggestions_leader_update" ON public.destination_suggestions
+  FOR UPDATE USING (public.is_group_leader(group_id))
+  WITH CHECK (public.is_group_leader(group_id));
+
+DROP POLICY IF EXISTS "destination_suggestions_owner_cancel" ON public.destination_suggestions;
+CREATE POLICY "destination_suggestions_owner_cancel" ON public.destination_suggestions
+  FOR UPDATE USING (suggested_by = auth.uid() AND status = 'PENDING')
+  WITH CHECK (
+    suggested_by = auth.uid()
+    AND status = 'PENDING'
+    AND reviewed_by IS NULL
+  );

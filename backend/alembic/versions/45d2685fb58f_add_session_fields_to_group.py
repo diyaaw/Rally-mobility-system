@@ -61,6 +61,10 @@ def upgrade() -> None:
 
     op.add_column(
         "groups",
+        sa.Column("meetup_name", sa.String(255), nullable=True),
+    )
+    op.add_column(
+        "groups",
         sa.Column(
             "meetup_location",
             Geography(geometry_type="POINT", srid=4326),
@@ -103,6 +107,7 @@ def downgrade() -> None:
     op.drop_column("group_members", "last_seen_at")
     op.drop_column("groups", "session_status")
     op.drop_column("groups", "meetup_location")
+    op.drop_column("groups", "meetup_name")
     op.drop_column("groups", "journey_mode")
 
     # Drop enum types
