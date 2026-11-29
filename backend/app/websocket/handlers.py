@@ -18,7 +18,7 @@ import json
 import logging
 import time
 import uuid
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 from pydantic import ValidationError
 from redis.asyncio import Redis
@@ -120,15 +120,36 @@ def _persist_location(db: Session, trip_id: uuid.UUID, user_id: uuid.UUID, data:
     return location_service.record_location(db, trip, user_id, data)
 
 
+def _persist_location_with_factory(
+    db_factory: Callable[[], Session],
+    trip_id: uuid.UUID,
+    user_id: uuid.UUID,
+    data: LocationCreate,
+):
+    """Opens a short-lived SQLAlchemy session strictly for persisting one
+    location update, commits/rolls back cleanly, and closes immediately so
+    the connection is returned to the pool right away."""
+    db = db_factory()
+    try:
+        return _persist_location(db, trip_id, user_id, data)
+    except Exception:
+        if hasattr(db, "rollback"):
+            db.rollback()
+        raise
+    finally:
+        db.close()
+
+
 async def handle_client_message(
     *,
     raw: str,
-    db: Session,
+    db: Optional[Session] = None,
     redis: Redis,
     ctx: TripConnectionContext,
     rate_limiter: RateLimiter,
     trip_active: TripActiveFlag,
     general_rate_limiter: Optional[WindowRateLimiter] = None,
+    db_factory: Optional[Callable[[], Session]] = None,
 ) -> dict:
     """Returns the frame to send back to the sender. Broadcasting to other
     members (if any) happens as a side effect, via Redis, before this
@@ -171,18 +192,21 @@ async def handle_client_message(
         return build_heartbeat_ack()
 
     if envelope.type == "location_update":
-        return await _handle_location_update(envelope, db, redis, ctx, rate_limiter, trip_active)
+        return await _handle_location_update(
+            envelope, db, redis, ctx, rate_limiter, trip_active, db_factory=db_factory
+        )
 
     return build_error(ErrorCode.INVALID_MESSAGE, f"Unknown message type: {envelope.type!r}")
 
 
 async def _handle_location_update(
     envelope: ClientEnvelope,
-    db: Session,
+    db: Optional[Session],
     redis: Redis,
     ctx: TripConnectionContext,
     rate_limiter: RateLimiter,
     trip_active: TripActiveFlag,
+    db_factory: Optional[Callable[[], Session]] = None,
 ) -> dict:
     if not trip_active.active:
         return build_error(ErrorCode.TRIP_NOT_ACTIVE, "This trip has ended; location updates are no longer accepted.")
@@ -212,7 +236,18 @@ async def _handle_location_update(
             data.recorded_at = datetime.now(timezone.utc)
 
     try:
-        location = await run_in_threadpool(_persist_location, db, ctx.trip_id, ctx.user_id, data)
+        if db is not None:
+            location = await run_in_threadpool(_persist_location, db, ctx.trip_id, ctx.user_id, data)
+        else:
+            factory = db_factory
+            if factory is None:
+                from app.core.database import SessionLocal
+                factory = SessionLocal
+            if factory is None:
+                raise RuntimeError("Database is not configured.")
+            location = await run_in_threadpool(
+                _persist_location_with_factory, factory, ctx.trip_id, ctx.user_id, data
+            )
     except AppHTTPException as exc:
         if exc.code == "INVALID_TRIP_STATE":
             trip_active.active = False
@@ -288,7 +323,7 @@ async def build_trip_state_snapshot(db: Session, redis: Redis, ctx: TripConnecti
     user_ids = [m["user_id"] for m in members]
 
     try:
-        locations = await live_state_service.get_live_locations(redis, ctx.trip_id, user_ids)
+        locations = await live_state_service.get_live_locations(redis, ctx.trip_id, user_ids, db=db)
         online_status = await presence_service.get_online_status(redis, ctx.trip_id, user_ids)
     except Exception:
         logger.warning(

@@ -156,6 +156,10 @@ async def run_evaluation_tick() -> int:
                 metrics.observe("intelligence_evaluation_duration_ms", (time.monotonic() - start) * 1000)
         return evaluated
     finally:
+        try:
+            db.rollback()
+        except Exception:
+            pass
         db.close()
 
 

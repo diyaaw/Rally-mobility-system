@@ -316,7 +316,7 @@ class Settings(BaseSettings):
     GENERAL_API_RATE_LIMIT_PER_MINUTE: int = 300
     # Endpoint-specific limits -- all in requests/minute, per user.
     AUTH_RATE_LIMIT_PER_MINUTE: int = 20
-    JOIN_GROUP_RATE_LIMIT_PER_MINUTE: int = 10
+    JOIN_GROUP_RATE_LIMIT_PER_MINUTE: int = 60
     SOS_RATE_LIMIT_PER_MINUTE: int = 5
     # Polling endpoints limit (dashboard, active alerts, group members)
     POLLING_RATE_LIMIT_PER_MINUTE: int = 120

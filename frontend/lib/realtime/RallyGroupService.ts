@@ -97,6 +97,7 @@ class RallyGroupService implements GroupService {
   private socket: TripSocket | null = null;
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
   private initPromise: Promise<void> | null = null;
+  private isRefreshing = false;
 
   // Real WebSocket connection state (Phase 13, items 12-14) — surfaced
   // via useConnectionStatus() so the UI can show CONNECTED/CONNECTING/
@@ -150,7 +151,7 @@ class RallyGroupService implements GroupService {
     }
 
     let trip = await this.findRelevantTrip(apiGroup.id);
-    if (!trip) {
+    if (!trip && this.currentUserId && apiGroup.leader_id === this.currentUserId) {
       try {
         trip = await tripsApi.createTrip(apiGroup.id, { destination_name: apiGroup.destination_name ?? undefined });
       } catch (tripErr) {
@@ -585,8 +586,8 @@ class RallyGroupService implements GroupService {
         id: this.apiGroup.id,
         name: this.apiGroup.name,
         destination: this.apiGroup.destination_name ?? this.apiTrip?.destination_name ?? 'Destination',
-        destinationLat: 0,
-        destinationLng: 0,
+        destinationLat: this.apiGroup.destination_latitude ?? this.apiGroup.latitude ?? 0,
+        destinationLng: this.apiGroup.destination_longitude ?? this.apiGroup.longitude ?? 0,
         maxMembers: 5,
         joinCode: this.apiGroup.join_code,
         createdAt: new Date(this.apiGroup.created_at).getTime(),
@@ -675,8 +676,8 @@ class RallyGroupService implements GroupService {
       id: apiGroup.id,
       name: apiGroup.name,
       destination: apiGroup.destination_name ?? trip.destination_name ?? 'Destination',
-      destinationLat: 0,
-      destinationLng: 0,
+      destinationLat: apiGroup.destination_latitude ?? apiGroup.latitude ?? 0,
+      destinationLng: apiGroup.destination_longitude ?? apiGroup.longitude ?? 0,
       maxMembers: 5,
       joinCode: apiGroup.join_code,
       createdAt: new Date(apiGroup.created_at).getTime(),
@@ -753,16 +754,27 @@ class RallyGroupService implements GroupService {
     }
 
     const members = await groupsApi.getGroupMembers(fullGroup.id).catch(() => []);
+    const effectiveMembers = members.length > 0 ? members : [
+      {
+        user_id: fullGroup.leader_id ?? this.currentUserId ?? 'leader',
+        name: 'Leader',
+        avatar_url: null,
+        role: 'LEADER' as const,
+        status: 'ACTIVE' as const,
+        joined_at: new Date(fullGroup.created_at).toISOString(),
+        arrival_status: 'NOT_ARRIVED' as any,
+      }
+    ];
     this.group = {
       id: fullGroup.id,
       name: fullGroup.name,
       destination: fullGroup.destination_name ?? 'Destination',
-      destinationLat: 0,
-      destinationLng: 0,
-      maxMembers: Math.max(members.length, 5),
+      destinationLat: fullGroup.destination_latitude ?? fullGroup.latitude ?? 0,
+      destinationLng: fullGroup.destination_longitude ?? fullGroup.longitude ?? 0,
+      maxMembers: Math.max(effectiveMembers.length, 5),
       joinCode: fullGroup.join_code,
       createdAt: new Date(fullGroup.created_at).getTime(),
-      members: members.map((m) => ({
+      members: effectiveMembers.map((m) => ({
         id: m.user_id,
         name: m.name ?? 'Member',
         role: m.role === 'LEADER' ? 'Leader' : 'Member',
@@ -909,12 +921,17 @@ class RallyGroupService implements GroupService {
       return;
     }
 
+    if (this.isRefreshing && !force) {
+      return;
+    }
+
     // Disable background HTTP polling while WebSocket is actively connected
     // and delivering live updates, preventing rate limiting (HTTP 429).
     if (!force && this.connectionStatus === 'CONNECTED' && this.socket) {
       return;
     }
 
+    this.isRefreshing = true;
     try {
       const [dashboard, members, alerts, activeSosList] = await Promise.all([
         analyticsApi.getDashboard(this.apiTrip.id).catch((err) => {
@@ -939,6 +956,8 @@ class RallyGroupService implements GroupService {
         return;
       }
       console.error('Failed to refresh dashboard', err);
+    } finally {
+      this.isRefreshing = false;
     }
   }
 
@@ -954,7 +973,31 @@ class RallyGroupService implements GroupService {
       }
     }
 
-    const roster = memberList ?? this.group?.members.map((m) => ({ user_id: m.id, name: m.name, avatar_url: null, role: m.role.toUpperCase() as 'LEADER' | 'MEMBER', status: 'ACTIVE' as const, joined_at: '' })) ?? [];
+    let roster = (memberList && memberList.length > 0)
+      ? memberList
+      : this.group?.members.map((m) => ({
+          user_id: m.id,
+          name: m.name,
+          avatar_url: null,
+          role: (m.role === 'Leader' ? 'LEADER' : 'MEMBER') as 'LEADER' | 'MEMBER',
+          status: 'ACTIVE' as const,
+          joined_at: '',
+          arrival_status: (m as any).arrivalStatus ?? 'NOT_ARRIVED',
+        })) ?? [];
+
+    if (roster.length === 0 && this.apiGroup) {
+      roster = [
+        {
+          user_id: this.apiGroup.leader_id ?? this.currentUserId ?? 'leader',
+          name: 'Leader',
+          avatar_url: null,
+          role: 'LEADER',
+          status: 'ACTIVE',
+          joined_at: new Date(this.apiGroup.created_at).toISOString(),
+          arrival_status: 'NOT_ARRIVED' as any,
+        },
+      ];
+    }
 
     const members: Member[] = roster.map((m) => {
       const live = this.livePositions.get(m.user_id);
@@ -1013,8 +1056,8 @@ class RallyGroupService implements GroupService {
       id: this.apiGroup?.id ?? this.group?.id ?? '',
       name: this.apiGroup?.name ?? this.group?.name ?? '',
       destination: this.apiGroup?.destination_name ?? this.apiTrip?.destination_name ?? this.group?.destination ?? 'Destination',
-      destinationLat: this.group?.destinationLat ?? 0,
-      destinationLng: this.group?.destinationLng ?? 0,
+      destinationLat: this.apiGroup?.destination_latitude ?? this.apiGroup?.latitude ?? this.group?.destinationLat ?? 0,
+      destinationLng: this.apiGroup?.destination_longitude ?? this.apiGroup?.longitude ?? this.group?.destinationLng ?? 0,
       journeyMode: (this.apiGroup?.journey_mode as any) ?? this.group?.journeyMode ?? 'DIRECT_DESTINATION',
       sessionStatus: (this.apiGroup?.session_status as any) ?? this.group?.sessionStatus ?? 'CREATED',
       meetupName: this.apiGroup?.meetup_name ?? this.group?.meetupName ?? null,

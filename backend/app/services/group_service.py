@@ -105,7 +105,8 @@ def join_group(db: Session, user_id: uuid.UUID, join_code: str) -> Group:
 
     if existing_member:
         if existing_member.status == MemberStatus.ACTIVE:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Already an active member of this group.")
+            # Idempotent join: return the active group without raising conflict
+            return group
         elif existing_member.status == MemberStatus.REMOVED:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot join this group.")
         elif existing_member.status == MemberStatus.LEFT:
@@ -166,7 +167,8 @@ def get_group_members_with_profiles(db: Session, group_id: uuid.UUID):
             "role": member.role,
             "status": member.status,
             "joined_at": member.joined_at,
-            "arrival_status": member.arrival_status,
+            "arrival_status": getattr(member, "arrival_status", ArrivalStatus.PENDING),
+            "last_seen": getattr(member, "last_seen_at", None),
         })
     return [GroupMemberResponse(**m) for m in members_data]
 

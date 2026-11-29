@@ -8,7 +8,24 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.models.enums import ArrivalStatus, GroupStatus, JourneyMode, MemberRole, MemberStatus, SessionStatus
 
 
-from app.models.enums import JourneyMode, SessionStatus, ArrivalStatus
+import re
+from app.models.enums import ArrivalStatus, GroupStatus, JourneyMode, MemberRole, MemberStatus, SessionStatus
+
+
+def _extract_coords(geom: Any) -> tuple[Optional[float], Optional[float]]:
+    """Safely extracts (latitude, longitude) from WKBElement, Shapely geometry, or WKT string."""
+    if geom is None:
+        return None, None
+    try:
+        if isinstance(geom, str):
+            m = re.search(r"POINT\s*\(\s*([-\d.]+)\s+([-\d.]+)\s*\)", geom, re.IGNORECASE)
+            if m:
+                return float(m.group(2)), float(m.group(1))  # lat, lng
+        from geoalchemy2.shape import to_shape
+        shape = to_shape(geom)
+        return float(shape.y), float(shape.x)
+    except Exception:
+        return None, None
 
 
 class GroupCreate(BaseModel):
@@ -18,7 +35,6 @@ class GroupCreate(BaseModel):
     latitude: Optional[float] = Field(None, ge=-90, le=90)
     longitude: Optional[float] = Field(None, ge=-180, le=180)
     # Journey mode – defaults to DIRECT_DESTINATION for backward compatibility
-    journey_mode: JourneyMode = Field(default=JourneyMode.DIRECT_DESTINATION)
     journey_mode: JourneyMode = Field(default=JourneyMode.DIRECT_DESTINATION)
     meetup_name: Optional[str] = Field(None, max_length=255)
     meetup_latitude: Optional[float] = Field(None, ge=-90, le=90)
@@ -35,10 +51,16 @@ class GroupResponse(BaseModel):
     join_code: str
     leader_id: Optional[uuid.UUID]
     destination_name: Optional[str]
+    destination_latitude: Optional[float] = None
+    destination_longitude: Optional[float] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
     status: GroupStatus
     journey_mode: JourneyMode = JourneyMode.DIRECT_DESTINATION
     session_status: SessionStatus = SessionStatus.CREATED
     meetup_name: Optional[str] = None
+    meetup_latitude: Optional[float] = None
+    meetup_longitude: Optional[float] = None
     created_at: datetime
     updated_at: datetime
 
@@ -54,6 +76,37 @@ class GroupResponse(BaseModel):
                 data.session_status = SessionStatus.CREATED
             if isinstance(getattr(data, "meetup_name", None), MagicMock):
                 data.meetup_name = None
+
+        dest = getattr(data, "destination", None) if not isinstance(data, dict) else data.get("destination")
+        lat, lng = _extract_coords(dest)
+        if lat is not None and lng is not None:
+            if isinstance(data, dict):
+                data.setdefault("destination_latitude", lat)
+                data.setdefault("destination_longitude", lng)
+                data.setdefault("latitude", lat)
+                data.setdefault("longitude", lng)
+            else:
+                if getattr(data, "destination_latitude", None) is None:
+                    setattr(data, "destination_latitude", lat)
+                if getattr(data, "destination_longitude", None) is None:
+                    setattr(data, "destination_longitude", lng)
+                if getattr(data, "latitude", None) is None:
+                    setattr(data, "latitude", lat)
+                if getattr(data, "longitude", None) is None:
+                    setattr(data, "longitude", lng)
+
+        m_dest = getattr(data, "meetup_location", None) if not isinstance(data, dict) else data.get("meetup_location")
+        m_lat, m_lng = _extract_coords(m_dest)
+        if m_lat is not None and m_lng is not None:
+            if isinstance(data, dict):
+                data.setdefault("meetup_latitude", m_lat)
+                data.setdefault("meetup_longitude", m_lng)
+            else:
+                if getattr(data, "meetup_latitude", None) is None:
+                    setattr(data, "meetup_latitude", m_lat)
+                if getattr(data, "meetup_longitude", None) is None:
+                    setattr(data, "meetup_longitude", m_lng)
+
         return data
 
 
@@ -65,6 +118,7 @@ class GroupMemberResponse(BaseModel):
     status: MemberStatus
     arrival_status: ArrivalStatus = Field(default=ArrivalStatus.PENDING)
     last_seen: Optional[datetime] = None
+    joined_at: Optional[datetime] = None
 
 
     model_config = ConfigDict(from_attributes=True)

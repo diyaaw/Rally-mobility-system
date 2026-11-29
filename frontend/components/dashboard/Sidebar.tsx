@@ -4,7 +4,6 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
-  Home,
   LayoutDashboard,
   Navigation,
   Users,
@@ -23,7 +22,6 @@ const SECTIONS = [
   {
     label: 'MAIN',
     items: [
-      { label: 'Home', href: '/', icon: Home },
       { label: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
     ],
   },
@@ -71,7 +69,7 @@ export default function Sidebar() {
 
   return (
     <aside className="hidden md:flex flex-col w-60 shrink-0 h-screen sticky top-0 border-r border-border bg-card">
-      <Link href="/" className="flex items-center px-5 h-16 border-b border-border">
+      <Link href="/dashboard" className="flex items-center px-5 h-16 border-b border-border">
         <img
           src="/assets/new-rally-logo-transparent.png"
           alt="RALLY"

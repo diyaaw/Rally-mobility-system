@@ -116,3 +116,62 @@ def test_member_can_view_group_members(mock_get_members, fake_profile_override):
     assert response.status_code == 200
     assert len(response.json()) == 1
     assert response.json()[0]["name"] == "Test User"
+
+
+@patch("app.api.groups.group_service.get_group_members_with_profiles")
+def test_member_can_view_group_members_with_pydantic_objects(mock_get_members, fake_profile_override):
+    """Verify endpoint works when get_group_members_with_profiles returns GroupMemberResponse objects directly."""
+    token = make_token(sub=DEFAULT_TEST_USER_ID)
+    group_id = uuid.uuid4()
+    
+    from app.dependencies.group import require_group_member
+    from app.schemas.group import GroupMemberResponse
+    
+    mock_member = MagicMock(user_id=uuid.UUID(DEFAULT_TEST_USER_ID), role=MemberRole.MEMBER)
+    app.dependency_overrides[require_group_member] = lambda: mock_member
+    
+    mock_get_members.return_value = [
+        GroupMemberResponse(
+            user_id=uuid.UUID(DEFAULT_TEST_USER_ID),
+            name="Leader User",
+            avatar_url=None,
+            role=MemberRole.LEADER,
+            status=MemberStatus.ACTIVE,
+        )
+    ]
+
+    response = client.get(
+        f"{GROUPS_URL}/{group_id}/members",
+        headers={"Authorization": f"Bearer {token}"}
+    )
+    
+    app.dependency_overrides.pop(require_group_member, None)
+    
+    assert response.status_code == 200
+    assert len(response.json()) == 1
+    assert response.json()[0]["role"] == "LEADER"
+    assert response.json()[0]["name"] == "Leader User"
+
+
+def test_group_response_destination_coordinates_serialization():
+    """Verify GroupResponse extracts destination latitude and longitude from destination geometry."""
+    from app.schemas.group import GroupResponse
+    
+    group_dict = {
+        "id": uuid.uuid4(),
+        "name": "Manali Expedition",
+        "join_code": "RALLY-MNL01",
+        "leader_id": uuid.uuid4(),
+        "destination_name": "Solang Valley",
+        "destination": "POINT(77.1578 32.3166)",
+        "status": "ACTIVE",
+        "created_at": "2026-08-25T00:00:00Z",
+        "updated_at": "2026-08-25T00:00:00Z",
+    }
+    
+    resp = GroupResponse.model_validate(group_dict)
+    assert resp.destination_name == "Solang Valley"
+    assert resp.destination_latitude == 32.3166
+    assert resp.destination_longitude == 77.1578
+    assert resp.latitude == 32.3166
+    assert resp.longitude == 77.1578

@@ -94,11 +94,13 @@ async def trip_websocket(websocket: WebSocket, trip_id: uuid.UUID) -> None:
         await websocket.close(code=_CLOSE_SERVER_ERROR)
         return
 
-    db = SessionLocal()
+    user_id = uuid.UUID(user_id_str)
+    connected_to_manager = False
+    trip_id_str = ""
+    init_db = SessionLocal()
     try:
-        user_id = uuid.UUID(user_id_str)
         try:
-            ctx = await authorize_connection(db, trip_id, user_id)
+            ctx = await authorize_connection(init_db, trip_id, user_id)
         except WebSocketAuthError as exc:
             await websocket.send_json(build_error(exc.code, exc.message))
             await websocket.close(code=_AUTH_ERROR_CLOSE_CODES.get(exc.code, _CLOSE_FORBIDDEN))
@@ -119,6 +121,7 @@ async def trip_websocket(websocket: WebSocket, trip_id: uuid.UUID) -> None:
             return
 
         is_first_connection = await manager.connect(redis, trip_id_str, user_id_str, websocket)
+        connected_to_manager = True
         metrics.set_gauge("websocket_active_connections", manager.total_connection_count())
         metrics.increment("websocket_connections_total")
         logger.info("WebSocket connected: trip_id=%s user_id=%s", trip_id_str, user_id_str)
@@ -130,53 +133,90 @@ async def trip_websocket(websocket: WebSocket, trip_id: uuid.UUID) -> None:
                     redis, trip_id_str, build_presence_update(ctx.user_id, PresenceStatus.ONLINE)
                 )
 
-            snapshot = await build_trip_state_snapshot(db, redis, ctx)
+            snapshot = await build_trip_state_snapshot(init_db, redis, ctx)
             await websocket.send_json(snapshot)
-
-            rate_limiter = RateLimiter(max_per_second=settings.MAX_LOCATION_UPDATES_PER_SECOND)
-            general_rate_limiter = WindowRateLimiter(max_per_second=int(settings.WEBSOCKET_MESSAGES_PER_SECOND))
-            trip_active = TripActiveFlag(active=True)
-            consecutive_rate_limited = 0
-
-            while True:
-                raw = await websocket.receive_text()
-                response = await handle_client_message(
-                    raw=raw, db=db, redis=redis, ctx=ctx, rate_limiter=rate_limiter, trip_active=trip_active,
-                    general_rate_limiter=general_rate_limiter,
-                )
-                await websocket.send_json(response)
-
-                if response.get("type") == "error" and response.get("data", {}).get("code") == "RATE_LIMITED":
-                    consecutive_rate_limited += 1
-                    if consecutive_rate_limited >= settings.WEBSOCKET_FLOOD_DISCONNECT_THRESHOLD:
-                        logger.warning(
-                            "Disconnecting trip %s WebSocket for user %s: %d consecutive rate-limited messages",
-                            trip_id_str, user_id_str, consecutive_rate_limited,
-                        )
-                        await websocket.close(code=_CLOSE_FLOODING)
-                        return
-                else:
-                    consecutive_rate_limited = 0
-
         except WebSocketDisconnect:
-            pass
+            await _cleanup_ws_connection(redis, trip_id_str, user_id_str, ctx, websocket)
+            return
         except Exception:
-            logger.exception("Unhandled error on trip %s WebSocket for user %s", trip_id_str, user_id_str)
-        finally:
-            is_last_connection = await manager.disconnect(trip_id_str, user_id_str, websocket)
-            metrics.set_gauge("websocket_active_connections", manager.total_connection_count())
-            metrics.increment("websocket_disconnects_total")
-            logger.info("WebSocket disconnected: trip_id=%s user_id=%s", trip_id_str, user_id_str)
-            if is_last_connection:
-                try:
-                    await presence_service.clear_presence(redis, ctx.trip_id, ctx.user_id)
-                except Exception:
-                    logger.warning("Failed to clear presence on disconnect for trip %s", trip_id_str)
-                try:
-                    await publish_event(
-                        redis, trip_id_str, build_presence_update(ctx.user_id, PresenceStatus.OFFLINE)
-                    )
-                except Exception:
-                    logger.exception("Failed to publish OFFLINE presence for trip %s", trip_id_str)
+            logger.exception("Unhandled error initializing trip %s WebSocket for user %s", trip_id_str, user_id_str)
+            await _cleanup_ws_connection(redis, trip_id_str, user_id_str, ctx, websocket)
+            return
     finally:
-        db.close()
+        # Release the initialization DB session before entering the long-lived
+        # receive loop so idle WebSockets never hold pool connections.
+        init_db.close()
+
+    if not connected_to_manager:
+        return
+
+    try:
+        rate_limiter = RateLimiter(max_per_second=settings.MAX_LOCATION_UPDATES_PER_SECOND)
+        general_rate_limiter = WindowRateLimiter(max_per_second=int(settings.WEBSOCKET_MESSAGES_PER_SECOND))
+        trip_active = TripActiveFlag(active=True)
+        consecutive_rate_limited = 0
+
+        while True:
+            raw = await websocket.receive_text()
+            response = await handle_client_message(
+                raw=raw,
+                db=None,
+                redis=redis,
+                ctx=ctx,
+                rate_limiter=rate_limiter,
+                trip_active=trip_active,
+                general_rate_limiter=general_rate_limiter,
+                db_factory=SessionLocal,
+            )
+            await websocket.send_json(response)
+
+            if response.get("type") == "error" and response.get("data", {}).get("code") == "RATE_LIMITED":
+                consecutive_rate_limited += 1
+                if consecutive_rate_limited >= settings.WEBSOCKET_FLOOD_DISCONNECT_THRESHOLD:
+                    logger.warning(
+                        "Disconnecting trip %s WebSocket for user %s: %d consecutive rate-limited messages",
+                        trip_id_str, user_id_str, consecutive_rate_limited,
+                    )
+                    await websocket.close(code=_CLOSE_FLOODING)
+                    return
+            else:
+                consecutive_rate_limited = 0
+
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        logger.exception("Unhandled error on trip %s WebSocket for user %s", trip_id_str, user_id_str)
+    finally:
+        is_last_connection = await manager.disconnect(trip_id_str, user_id_str, websocket)
+        metrics.set_gauge("websocket_active_connections", manager.total_connection_count())
+        metrics.increment("websocket_disconnects_total")
+        logger.info("WebSocket disconnected: trip_id=%s user_id=%s", trip_id_str, user_id_str)
+        if is_last_connection:
+            try:
+                await presence_service.clear_presence(redis, ctx.trip_id, ctx.user_id)
+            except Exception:
+                logger.warning("Failed to clear presence on disconnect for trip %s", trip_id_str)
+            try:
+                await publish_event(
+                    redis, trip_id_str, build_presence_update(ctx.user_id, PresenceStatus.OFFLINE)
+                )
+            except Exception:
+                logger.exception("Failed to publish OFFLINE presence for trip %s", trip_id_str)
+
+
+async def _cleanup_ws_connection(redis, trip_id_str: str, user_id_str: str, ctx, websocket: WebSocket) -> None:
+    is_last_connection = await manager.disconnect(trip_id_str, user_id_str, websocket)
+    metrics.set_gauge("websocket_active_connections", manager.total_connection_count())
+    metrics.increment("websocket_disconnects_total")
+    logger.info("WebSocket disconnected: trip_id=%s user_id=%s", trip_id_str, user_id_str)
+    if is_last_connection:
+        try:
+            await presence_service.clear_presence(redis, ctx.trip_id, ctx.user_id)
+        except Exception:
+            logger.warning("Failed to clear presence on disconnect for trip %s", trip_id_str)
+        try:
+            await publish_event(
+                redis, trip_id_str, build_presence_update(ctx.user_id, PresenceStatus.OFFLINE)
+            )
+        except Exception:
+            logger.exception("Failed to publish OFFLINE presence for trip %s", trip_id_str)

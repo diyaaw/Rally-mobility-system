@@ -42,10 +42,16 @@ export interface ApiGroup {
   join_code: string;
   leader_id: string | null;
   destination_name: string | null;
+  destination_latitude?: number | null;
+  destination_longitude?: number | null;
+  latitude?: number | null;
+  longitude?: number | null;
   status: GroupStatus;
   journey_mode?: JourneyMode;
   session_status?: SessionStatus;
   meetup_name?: string | null;
+  meetup_latitude?: number | null;
+  meetup_longitude?: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -77,6 +83,8 @@ export interface ApiGroupMember {
   role: MemberRole;
   status: MemberStatus;
   joined_at: string;
+  arrival_status?: ArrivalStatus | null;
+  last_seen?: string | null;
 }
 
 // ---- Trips ------------------------------------------------------------

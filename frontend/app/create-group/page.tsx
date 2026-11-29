@@ -12,6 +12,15 @@ import RequireAuth from '@/components/dashboard/RequireAuth';
 
 const DESTINATIONS = ['Solang Valley', 'Rohtang Pass', 'Kasol', 'Manali', 'Leh Ladakh', 'Spiti Valley'];
 
+const POPULAR_DEST_COORDS: Record<string, { lat: number; lng: number }> = {
+  'Solang Valley': { lat: 32.3166, lng: 77.1578 },
+  'Rohtang Pass': { lat: 32.3716, lng: 77.2466 },
+  'Kasol': { lat: 32.0100, lng: 77.3150 },
+  'Manali': { lat: 32.2432, lng: 77.1892 },
+  'Leh Ladakh': { lat: 34.1526, lng: 77.5771 },
+  'Spiti Valley': { lat: 32.2461, lng: 78.0349 },
+};
+
 export default function CreateGroupPage() {
   const router = useRouter();
   const [name, setName] = useState('');
@@ -46,6 +55,14 @@ export default function CreateGroupPage() {
       }
     } catch {
       // optional
+    }
+
+    if (lat === undefined || lng === undefined) {
+      const fallback = POPULAR_DEST_COORDS[destination.trim()];
+      if (fallback) {
+        lat = fallback.lat;
+        lng = fallback.lng;
+      }
     }
 
     let mLat: number | undefined;

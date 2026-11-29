@@ -78,6 +78,11 @@ async def check_and_consume(redis: Redis, scope: str, identifier: str, limit: in
         count = await redis.incr(key)
         if count == 1:
             await redis.expire(key, window_seconds)
+        else:
+            # Ensure key has an expiry even if created without one (avoids permanent lockouts)
+            ttl = await redis.ttl(key)
+            if ttl < 0:
+                await redis.expire(key, window_seconds)
         if count > limit:
             ttl = await redis.ttl(key)
             return False, max(int(ttl), 1)
@@ -206,6 +211,15 @@ def _best_effort_user_id(token: str) -> Optional[str]:
     the caller). Any failure here just means "key by IP instead," not an
     error response — this middleware must never be where a 401 comes
     from."""
+    try:
+        import jwt
+        claims = jwt.decode(token, options={"verify_signature": False, "verify_exp": False})
+        sub = claims.get("sub")
+        if sub:
+            return str(sub)
+    except Exception:
+        pass
+
     try:
         from app.core.security import decode_supabase_jwt
 

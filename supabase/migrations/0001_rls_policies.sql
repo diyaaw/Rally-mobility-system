@@ -9,7 +9,8 @@ ALTER TABLE IF EXISTS public.groups ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.group_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.trips ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.routes ENABLE ROW LEVEL SECURITY;
-ALTER TABLE IF EXISTS public.trip_locations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.location_history ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.trip_analytics_snapshots ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.sos_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.intelligence_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.user_settings ENABLE ROW LEVEL SECURITY;
@@ -145,8 +146,17 @@ CREATE POLICY "group_members_read" ON public.group_members
   );
 
 DROP POLICY IF EXISTS "group_members_join" ON public.group_members;
-CREATE POLICY "group_members_join" ON public.group_members
-  FOR INSERT WITH CHECK (user_id = auth.uid());
+DROP POLICY IF EXISTS "group_members_insert" ON public.group_members;
+CREATE POLICY "group_members_insert" ON public.group_members
+  FOR INSERT WITH CHECK (
+    user_id = auth.uid()
+    AND (
+      public.is_group_leader(group_id)
+      OR EXISTS (
+        SELECT 1 FROM public.groups g WHERE g.id = group_id AND g.leader_id = auth.uid()
+      )
+    )
+  );
 
 DROP POLICY IF EXISTS "group_members_update" ON public.group_members;
 CREATE POLICY "group_members_update" ON public.group_members
@@ -186,17 +196,21 @@ CREATE POLICY "routes_leader_write" ON public.routes
   WITH CHECK (public.is_active_trip_leader(trip_id));
 
 -- ==============================================================================
--- 8. TRIP_LOCATIONS
+-- 8. LOCATION_HISTORY & TRIP_ANALYTICS_SNAPSHOTS
 -- ==============================================================================
-DROP POLICY IF EXISTS "trip_locations_member_read" ON public.trip_locations;
-CREATE POLICY "trip_locations_member_read" ON public.trip_locations
+DROP POLICY IF EXISTS "location_history_member_read" ON public.location_history;
+CREATE POLICY "location_history_member_read" ON public.location_history
   FOR SELECT USING (public.is_active_trip_member(trip_id));
 
-DROP POLICY IF EXISTS "trip_locations_self_insert" ON public.trip_locations;
-CREATE POLICY "trip_locations_self_insert" ON public.trip_locations
+DROP POLICY IF EXISTS "location_history_self_insert" ON public.location_history;
+CREATE POLICY "location_history_self_insert" ON public.location_history
   FOR INSERT WITH CHECK (
     user_id = auth.uid() AND public.is_active_trip_member(trip_id)
   );
+
+DROP POLICY IF EXISTS "trip_analytics_snapshots_member_read" ON public.trip_analytics_snapshots;
+CREATE POLICY "trip_analytics_snapshots_member_read" ON public.trip_analytics_snapshots
+  FOR SELECT USING (public.is_active_trip_member(trip_id));
 
 -- ==============================================================================
 -- 9. SOS_EVENTS
@@ -212,8 +226,16 @@ CREATE POLICY "sos_events_member_insert" ON public.sos_events
   );
 
 DROP POLICY IF EXISTS "sos_events_member_update" ON public.sos_events;
-CREATE POLICY "sos_events_member_update" ON public.sos_events
-  FOR UPDATE USING (public.is_active_trip_member(trip_id));
+DROP POLICY IF EXISTS "sos_events_update" ON public.sos_events;
+CREATE POLICY "sos_events_update" ON public.sos_events
+  FOR UPDATE USING (
+    public.is_active_trip_member(trip_id)
+    AND (user_id = auth.uid() OR public.is_active_trip_leader(trip_id))
+  )
+  WITH CHECK (
+    public.is_active_trip_member(trip_id)
+    AND (user_id = auth.uid() OR public.is_active_trip_leader(trip_id))
+  );
 
 -- ==============================================================================
 -- 10. INTELLIGENCE_EVENTS & ALERTS
@@ -235,7 +257,8 @@ CREATE POLICY "notifications_own_read" ON public.notifications
 
 DROP POLICY IF EXISTS "notifications_own_update" ON public.notifications;
 CREATE POLICY "notifications_own_update" ON public.notifications
-  FOR UPDATE USING (user_id = auth.uid());
+  FOR UPDATE USING (user_id = auth.uid())
+  WITH CHECK (user_id = auth.uid());
 
 -- ==============================================================================
 -- 12. DESTINATION_SUGGESTIONS

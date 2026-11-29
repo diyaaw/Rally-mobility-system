@@ -200,6 +200,11 @@ export default function RoutePage() {
         setDestQuery(group.destination);
       } else {
         setDestQuery(group.destination);
+        searchDestination(group.destination).then((results) => {
+          if (results.length > 0) {
+            setDestination(results[0]);
+          }
+        }).catch(() => {});
       }
     }
   }, [group?.destination, group?.destinationLat, group?.destinationLng, destination]);
@@ -295,8 +300,20 @@ export default function RoutePage() {
   };
 
   const handleReset = () => {
-    setDestination(null);
-    setDestQuery('');
+    if (group?.destination && group.destination !== 'Destination') {
+      // Preserve official rally destination upon reset
+      setDestQuery(group.destination);
+      if (group.destinationLat && group.destinationLng) {
+        setDestination({
+          name: group.destination,
+          latitude: group.destinationLat,
+          longitude: group.destinationLng,
+        });
+      }
+    } else {
+      setDestination(null);
+      setDestQuery('');
+    }
     setWaypoints([]);
     setRouteAlternatives([]);
     setSelectedRouteId(null);

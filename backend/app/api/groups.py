@@ -103,7 +103,7 @@ def get_group_members_endpoint(
 ):
     """Get all active members of the group. Must be an active member."""
     members = group_service.get_group_members_with_profiles(db, group_id)
-    return [GroupMemberResponse(**m) for m in members]
+    return [m if isinstance(m, GroupMemberResponse) else GroupMemberResponse(**m) for m in members]
 
 
 
