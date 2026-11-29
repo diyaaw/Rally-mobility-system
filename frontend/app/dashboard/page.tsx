@@ -2,7 +2,6 @@
 
 import { useState, useEffect } from 'react';
 import { useGroup } from '@/hooks/useGroup';
-import { useLocation } from '@/hooks/useLocation';
 import Topbar from '@/components/dashboard/Topbar';
 import EmptyRallyState from '@/components/dashboard/EmptyRallyState';
 import RallyOverview from '@/components/dashboard/RallyOverview';
@@ -16,7 +15,7 @@ import { ShieldCheck, AlertTriangle } from 'lucide-react';
 export default function DashboardPage() {
   const { group, loading, service } = useGroup();
   const [tripStarted, setTripStarted] = useState(false);
-  const { isTracking } = useLocation();
+  const isTracking = false; // LocationStatus component manages its own location tracking
 
   const currentMember = group?.members.find((m) => m.isCurrentUser);
 

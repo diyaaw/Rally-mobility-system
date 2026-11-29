@@ -152,6 +152,12 @@ export function useLocation(autoStart: boolean = true) {
         setLocation(payload);
         setPermissionState('granted');
 
+        // Send location update to WebSocket (real-time stream).
+        // If the socket is open and trip is active, the backend persists location to DB automatically.
+        // If offline or disconnected, queue into IndexedDB for background replay upon reconnect.
+        const isSocketOpen = rallyGroupServiceLocation.isSocketConnected();
+        const isOnline = typeof navigator !== 'undefined' && navigator.onLine;
+
         try {
           rallyGroupServiceLocation.sendLocationUpdate({
             latitude,
@@ -166,33 +172,36 @@ export function useLocation(autoStart: boolean = true) {
           // Socket might be disconnected or not initialized yet; handled gracefully
         }
 
-        // Send location ping to backend REST ingestion with offline IndexedDB fallback
-        const locationPayload: LocationCreate = {
-          latitude,
-          longitude,
-          accuracy: accuracy ?? null,
-          speed: speed ?? null,
-          heading: heading ?? null,
-          recorded_at: new Date(position.timestamp).toISOString(),
-        };
+        // Only fall back to HTTP POST if the WebSocket is NOT connected
+        if (!isSocketOpen) {
+          const locationPayload: LocationCreate = {
+            latitude,
+            longitude,
+            accuracy: accuracy ?? null,
+            speed: speed ?? null,
+            heading: heading ?? null,
+            recorded_at: new Date(position.timestamp).toISOString(),
+          };
 
-        const sendOrQueueLocation = async () => {
-          if (typeof navigator !== 'undefined' && !navigator.onLine) {
-            await enqueueLocation(locationPayload);
-            return;
-          }
+          const sendOrQueueLocation = async () => {
+            if (!isOnline) {
+              await enqueueLocation(locationPayload);
+              return;
+            }
 
-          try {
-            const tripId = rallyGroupServiceLocation.getTripId();
-            const endpoint = tripId ? `/trips/${tripId}/locations` : '/locations';
-            await api.post(endpoint, locationPayload);
-          } catch {
-            // Network failure or offline -> enqueue ping into IndexedDB
-            await enqueueLocation(locationPayload);
-          }
-        };
+            try {
+              const tripId = rallyGroupServiceLocation.getTripId();
+              if (tripId) {
+                await api.post(`/trips/${tripId}/locations`, locationPayload);
+              }
+            } catch {
+              // Network failure or offline -> enqueue ping into IndexedDB
+              await enqueueLocation(locationPayload);
+            }
+          };
 
-        void sendOrQueueLocation();
+          void sendOrQueueLocation();
+        }
       },
       (err) => {
         if (err.code === err.PERMISSION_DENIED) {

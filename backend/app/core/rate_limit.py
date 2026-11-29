@@ -147,6 +147,10 @@ class GeneralRateLimitMiddleware(BaseHTTPMiddleware):
 
     EXEMPT_PATH_PREFIXES = ("/docs", "/redoc", "/openapi.json")
 
+    EXEMPT_PATH_SUBSTRINGS = (
+        "/locations",
+    )
+
     POLLING_PATH_SUBSTRINGS = (
         "/dashboard",
         "/alerts/active",
@@ -156,6 +160,8 @@ class GeneralRateLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         if not settings.RATE_LIMIT_ENABLED or request.url.path in ("/", ) or any(
             request.url.path.startswith(p) for p in self.EXEMPT_PATH_PREFIXES
+        ) or any(
+            p in request.url.path for p in self.EXEMPT_PATH_SUBSTRINGS
         ) or request.url.path.endswith("/health"):
             return await call_next(request)
 

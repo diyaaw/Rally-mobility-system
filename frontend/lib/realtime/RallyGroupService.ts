@@ -850,10 +850,18 @@ class RallyGroupService implements GroupService {
           const eventId = alertData?.id || `alert-${Date.now()}`;
           const sev = alertData?.severity === 'CRITICAL' ? 'CRITICAL' : 'WARNING';
           triggerAlertSound(eventId, sev);
+          if (alertData && alertData.id) {
+            const isResolved = alertData.status === 'RESOLVED';
+            if (isResolved) {
+              this.activeAlerts = this.activeAlerts.filter((a) => a.id !== alertData.id);
+            } else {
+              this.activeAlerts = [alertData, ...this.activeAlerts.filter((a) => a.id !== alertData.id)];
+            }
+            this.rebuildGroup();
+          }
         } catch {
           // Non-blocking
         }
-        void this.refresh(true);
         break;
       case 'sos':
       case 'sos_updated':
@@ -861,10 +869,18 @@ class RallyGroupService implements GroupService {
           const sosData = (message as any).data?.sos || (message as any).data;
           const eventId = sosData?.id || `sos-${Date.now()}`;
           triggerAlertSound(eventId, 'EMERGENCY');
+          if (sosData && sosData.id) {
+            const isResolvedOrCancelled = sosData.status === 'RESOLVED' || sosData.status === 'CANCELLED';
+            if (isResolvedOrCancelled) {
+              this.activeSOS = this.activeSOS.filter((s) => s.id !== sosData.id);
+            } else {
+              this.activeSOS = [sosData, ...this.activeSOS.filter((s) => s.id !== sosData.id)];
+            }
+            this.rebuildGroup();
+          }
         } catch {
           // Non-blocking
         }
-        void this.refresh(true);
         break;
       case 'intelligence_event':
       case 'route_progress':
@@ -877,7 +893,6 @@ class RallyGroupService implements GroupService {
             // Non-blocking
           }
         }
-        void this.refresh(true);
         break;
       case 'trip_started':
         if (this.apiTrip) {
@@ -915,13 +930,22 @@ class RallyGroupService implements GroupService {
     }
   }
 
+  private lastRefreshTime: number = 0;
+  private readonly REFRESH_MIN_INTERVAL_MS = 5000;
+
   async refresh(force: boolean = false): Promise<void> {
     if (!this.apiGroup || !this.apiTrip) {
       await this.init();
       return;
     }
 
-    if (this.isRefreshing && !force) {
+    const now = Date.now();
+    if (this.isRefreshing) {
+      return;
+    }
+
+    // Rate-limit refresh calls: never execute more frequently than every 5s even if forced
+    if (now - this.lastRefreshTime < this.REFRESH_MIN_INTERVAL_MS) {
       return;
     }
 
@@ -932,6 +956,7 @@ class RallyGroupService implements GroupService {
     }
 
     this.isRefreshing = true;
+    this.lastRefreshTime = now;
     try {
       const [dashboard, members, alerts, activeSosList] = await Promise.all([
         analyticsApi.getDashboard(this.apiTrip.id).catch((err) => {
@@ -1243,6 +1268,10 @@ class RallyGroupService implements GroupService {
    * analytics detail) that the shared `Group` shape doesn't carry. */
   getTripId(): string | null {
     return this.apiTrip?.id ?? null;
+  }
+
+  isSocketConnected(): boolean {
+    return this.socket?.getStatus() === 'CONNECTED';
   }
 
   /**

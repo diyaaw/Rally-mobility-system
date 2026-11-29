@@ -35,8 +35,7 @@ function TripContent({ group }: { group: Group }) {
   useEffect(() => {
     startTracking();
     return () => {
-      // Don't stop tracking on unmount — let the user control it,
-      // but stop sending position updates to the service.
+      stopTracking();
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

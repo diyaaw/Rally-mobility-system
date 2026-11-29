@@ -123,7 +123,7 @@ COMMIT;
   - Trip creation and updates restricted to group leader (`public.is_group_leader(group_id)`).
   - Route replacement and deletion restricted to trip leader (`public.is_active_trip_leader(trip_id)`).
 - **Location Security:**
-  - `trip_locations` insert strictly enforces `user_id = auth.uid()`, preventing member impersonation.
+  - `location_history` insert strictly enforces `user_id = auth.uid()`, preventing member impersonation.
   - Location reads restricted to active trip members.
 - **Destination Suggestions Security:**
   - Members can create suggestions for their active groups with `suggested_by = auth.uid()`.
@@ -143,7 +143,8 @@ ALTER TABLE IF EXISTS public.groups ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.group_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.trips ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.routes ENABLE ROW LEVEL SECURITY;
-ALTER TABLE IF EXISTS public.trip_locations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.location_history ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.trip_analytics_snapshots ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.sos_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.intelligence_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.user_settings ENABLE ROW LEVEL SECURITY;
@@ -228,11 +229,13 @@ CREATE POLICY "routes_member_read" ON public.routes FOR SELECT USING (public.is_
 DROP POLICY IF EXISTS "routes_leader_write" ON public.routes;
 CREATE POLICY "routes_leader_write" ON public.routes FOR ALL USING (public.is_active_trip_leader(trip_id)) WITH CHECK (public.is_active_trip_leader(trip_id));
 
--- Trip Locations
-DROP POLICY IF EXISTS "trip_locations_member_read" ON public.trip_locations;
-CREATE POLICY "trip_locations_member_read" ON public.trip_locations FOR SELECT USING (public.is_active_trip_member(trip_id));
-DROP POLICY IF EXISTS "trip_locations_self_insert" ON public.trip_locations;
-CREATE POLICY "trip_locations_self_insert" ON public.trip_locations FOR INSERT WITH CHECK (user_id = auth.uid() AND public.is_active_trip_member(trip_id));
+-- Location History & Trip Analytics Snapshots
+DROP POLICY IF EXISTS "location_history_member_read" ON public.location_history;
+CREATE POLICY "location_history_member_read" ON public.location_history FOR SELECT USING (public.is_active_trip_member(trip_id));
+DROP POLICY IF EXISTS "location_history_self_insert" ON public.location_history;
+CREATE POLICY "location_history_self_insert" ON public.location_history FOR INSERT WITH CHECK (user_id = auth.uid() AND public.is_active_trip_member(trip_id));
+DROP POLICY IF EXISTS "trip_analytics_snapshots_member_read" ON public.trip_analytics_snapshots;
+CREATE POLICY "trip_analytics_snapshots_member_read" ON public.trip_analytics_snapshots FOR SELECT USING (public.is_active_trip_member(trip_id));
 
 -- SOS Events
 DROP POLICY IF EXISTS "sos_events_member_read" ON public.sos_events;
@@ -275,7 +278,7 @@ SELECT table_name, rowsecurity
 FROM information_schema.tables t
 JOIN pg_tables p ON p.tablename = t.table_name
 WHERE t.table_schema = 'public' 
-  AND t.table_name IN ('groups', 'group_members', 'trips', 'routes', 'trip_locations', 'destination_suggestions', 'user_settings');
+  AND t.table_name IN ('groups', 'group_members', 'trips', 'routes', 'location_history', 'destination_suggestions', 'user_settings');
 ```
 *Expected Result:* All rows show `rowsecurity = true`.
 

@@ -10,6 +10,13 @@ from unittest.mock import AsyncMock, patch
 
 import fakeredis
 import pytest
+from app.weather.service import clear_weather_cache
+
+@pytest.fixture(autouse=True)
+def _reset_weather_cache():
+    clear_weather_cache()
+    yield
+    clear_weather_cache()
 
 from app.core.config import settings
 from app.weather import service as weather_service

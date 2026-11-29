@@ -19,6 +19,7 @@ store unnecessary weather history" instruction).
 
 import json
 import logging
+import time
 from dataclasses import dataclass, field
 from typing import List, Optional
 
@@ -162,6 +163,15 @@ def _describe_weather_code(code: Optional[int]) -> Optional[str]:
     return "UNKNOWN"
 
 
+_MEMORY_CACHE = {}
+_MEMORY_CACHE_TTL_SECONDS = 900
+
+
+def clear_weather_cache() -> None:
+    """Clear process-local memory cache (useful for tests and manual resets)."""
+    _MEMORY_CACHE.clear()
+
+
 class WeatherService:
     @staticmethod
     async def get_weather(redis: Optional[Redis], latitude: float, longitude: float) -> WeatherInfo:
@@ -175,13 +185,24 @@ class WeatherService:
         lat_bucket, lon_bucket = _bucket(latitude), _bucket(longitude)
         cache_key = weather_cache_key(lat_bucket, lon_bucket)
 
+        # 1. In-memory cache check (ultra-fast, zero network)
+        now_ts = time.time()
+        mem_entry = _MEMORY_CACHE.get(cache_key)
+        if mem_entry:
+            cached_info, expire_at = mem_entry
+            if now_ts < expire_at:
+                return cached_info
+            else:
+                _MEMORY_CACHE.pop(cache_key, None)
+
+        # 2. Redis cache check
         if redis is not None:
             try:
                 cached = await redis.get(cache_key)
                 if cached is not None:
                     payload = json.loads(cached)
-                    return WeatherInfo(
-                        weather_available=True,
+                    info = WeatherInfo(
+                        weather_available=payload.get("weather_available", True),
                         temperature_celsius=payload.get("temperature_celsius"),
                         condition=payload.get("condition"),
                         wind_speed_mps=payload.get("wind_speed_mps"),
@@ -189,6 +210,8 @@ class WeatherService:
                         visibility_meters=payload.get("visibility_meters"),
                         warnings=[WeatherWarning(**w) for w in payload.get("warnings", [])],
                     )
+                    _MEMORY_CACHE[cache_key] = (info, now_ts + settings.WEATHER_CACHE_TTL_SECONDS)
+                    return info
             except Exception:
                 logger.warning("Weather cache read failed — fetching fresh instead.", exc_info=True)
 
@@ -200,16 +223,22 @@ class WeatherService:
             else:
                 result = None
         except Exception:
-            # Belt-and-suspenders: _fetch_* already catches every network/
-            # parsing failure internally and returns None, but this outer
-            # guard is what makes "weather can never break the rest of the
-            # system" true even against a bug in that layer, not just the
-            # failure modes it currently anticipates.
             logger.warning("Unexpected error fetching weather — continuing without it.", exc_info=True)
             result = None
 
+        # Negative caching: if upstream rate-limited (HTTP 429) or failed, cache negative result
+        # for 60 seconds so we don't bombard upstream on subsequent ticks/requests
         if result is None:
+            neg_info = _UNAVAILABLE
+            _MEMORY_CACHE[cache_key] = (neg_info, now_ts + 60)
+            if redis is not None:
+                try:
+                    await redis.set(cache_key, json.dumps({"weather_available": False}), ex=60)
+                except Exception:
+                    pass
             return _UNAVAILABLE
+
+        _MEMORY_CACHE[cache_key] = (result, now_ts + settings.WEATHER_CACHE_TTL_SECONDS)
 
         if redis is not None:
             try:
@@ -217,6 +246,7 @@ class WeatherService:
                     cache_key,
                     json.dumps(
                         {
+                            "weather_available": True,
                             "temperature_celsius": result.temperature_celsius,
                             "condition": result.condition,
                             "wind_speed_mps": result.wind_speed_mps,
