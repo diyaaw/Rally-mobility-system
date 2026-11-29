@@ -56,18 +56,22 @@ async def submit_location_endpoint(
     try:
         from app.core.redis import get_redis
         from app.services import live_state_service, presence_service
-        redis = get_redis()
-        await live_state_service.set_live_location(
-            redis,
-            trip.id,
-            uid,
-            data.latitude,
-            data.longitude,
-            data.accuracy,
-            data.speed,
-            data.heading,
-            recorded.recorded_at,
-        )
+        try:
+            redis = get_redis()
+        except RuntimeError:
+            redis = None
+        if redis is not None:
+            await live_state_service.set_live_location(
+                redis,
+                trip.id,
+                uid,
+                data.latitude,
+                data.longitude,
+                data.accuracy,
+                data.speed,
+                data.heading,
+                recorded.recorded_at,
+            )
         await presence_service.mark_online(redis, trip.id, uid)
     except Exception:
         pass

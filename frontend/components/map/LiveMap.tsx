@@ -57,6 +57,7 @@ interface LiveMapProps {
   routeAlternatives?: RouteAlt[];
   onRouteSelect?: (id: string) => void;
   customDestination?: { lat: number; lng: number; name: string };
+  waypoints?: Array<{ name?: string; lat: number; lng: number; order?: number }>;
   /** When true or when route is null/absent, shows a prompt/button ("Set Destination") */
   showNoRoutePrompt?: boolean;
   onSetDestination?: () => void;
@@ -88,6 +89,7 @@ function MapContent({
   routeAlternatives,
   onRouteSelect,
   customDestination,
+  waypoints,
   deviceLoc,
   showNoRoutePrompt,
   onSetDestination,
@@ -101,7 +103,23 @@ function MapContent({
   // ── Real-time member locations & socket connection ────────────────────────
   const [livePositions, setLivePositions] = useState<
     Map<string, { lat: number; lng: number; speedKmh?: number; headingDeg?: number; updatedAt: number }>
-  >(new Map());
+  >(() => {
+    const init = new Map<string, { lat: number; lng: number; speedKmh?: number; headingDeg?: number; updatedAt: number }>();
+    if (group?.members) {
+      for (const m of group.members) {
+        if (m.lat && m.lng && (m.lat !== 0 || m.lng !== 0)) {
+          init.set(m.id, {
+            lat: m.lat,
+            lng: m.lng,
+            speedKmh: m.speedKmh,
+            headingDeg: m.headingDeg,
+            updatedAt: Date.now(),
+          });
+        }
+      }
+    }
+    return init;
+  });
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('DISCONNECTED');
 
   useEffect(() => {
@@ -111,7 +129,24 @@ function MapContent({
 
     const unsubMessages = rallyGroupService.subscribeMessages((msg: ServerMessage) => {
       try {
-        if (msg.type === 'location_update') {
+        if (msg.type === 'trip_state') {
+          const members = (msg as any).data?.members || [];
+          setLivePositions((prev) => {
+            const next = new Map(prev);
+            for (const m of members) {
+              if (m.latitude && m.longitude && (m.latitude !== 0 || m.longitude !== 0)) {
+                next.set(m.user_id, {
+                  lat: m.latitude,
+                  lng: m.longitude,
+                  speedKmh: m.speed != null ? Math.round(m.speed * 3.6) : undefined,
+                  headingDeg: m.heading ?? undefined,
+                  updatedAt: Date.now(),
+                });
+              }
+            }
+            return next;
+          });
+        } else if (msg.type === 'location_update') {
           const payload: any = (msg as any).data || msg;
           const userId = payload.user_id || payload.userId;
           if (!userId) return;
@@ -446,6 +481,34 @@ function MapContent({
           <div style={{ width: 16, height: 16, borderRadius: '50%', background: '#34D399', border: '2px solid white', boxShadow: '0 0 10px rgba(52,211,153,0.8)' }} />
         </AdvancedMarker>
       )}
+
+      {/* ── Waypoint / Stop Markers ──────────────────────────────────── */}
+      {(waypoints ?? group?.waypoints ?? []).map((wp, idx) => {
+        if (!wp.lat || !wp.lng || (wp.lat === 0 && wp.lng === 0)) return null;
+        const stopNum = wp.order ?? (idx + 1);
+        return (
+          <AdvancedMarker
+            key={`stop-${idx}`}
+            position={{ lat: wp.lat, lng: wp.lng }}
+            onClick={() => setActivePopup(`stop-${idx}`)}
+          >
+            <div className="relative flex items-center justify-center cursor-pointer group">
+              <div className="w-7 h-7 rounded-full bg-rally-blue text-black font-bold text-xs flex items-center justify-center border-2 border-white shadow-[0_0_12px_rgba(0,194,255,0.8)]">
+                {stopNum}
+              </div>
+              <div className="absolute -bottom-6 bg-black/90 text-rally-blue text-[10px] font-bold px-2 py-0.5 rounded border border-rally-blue/40 whitespace-nowrap shadow-md">
+                Stop {stopNum}: {(wp.name || 'Stop').split(',')[0]}
+              </div>
+            </div>
+            {activePopup === `stop-${idx}` && (
+              <InfoWindow onClose={() => setActivePopup(null)} position={{ lat: wp.lat, lng: wp.lng }}>
+                <div style={{ color: '#000', fontSize: 12, fontWeight: 700 }}>Stop {stopNum}: {wp.name || 'Intermediate Stop'}</div>
+                <div style={{ color: '#00C2FF', fontSize: 11, fontWeight: 600 }}>Waypoint</div>
+              </InfoWindow>
+            )}
+          </AdvancedMarker>
+        );
+      })}
 
       {/* ── Alert markers ───────────────────────────────────────────────── */}
       {alerts?.map((a) => {

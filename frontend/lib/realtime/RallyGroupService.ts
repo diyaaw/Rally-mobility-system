@@ -125,7 +125,12 @@ class RallyGroupService implements GroupService {
       meetup_latitude: input.meetupLat,
       meetup_longitude: input.meetupLng,
     });
-    const trip = await tripsApi.createTrip(apiGroup.id, { destination_name: input.destination });
+    let trip = await tripsApi.createTrip(apiGroup.id, { destination_name: input.destination });
+    try {
+      trip = await tripsApi.startTrip(trip.id);
+    } catch (startErr) {
+      console.warn('Could not auto-start trip on group create:', startErr);
+    }
     await this.attachToTrip(apiGroup, trip);
     return this.requireGroup();
   }
@@ -154,6 +159,7 @@ class RallyGroupService implements GroupService {
     if (!trip && this.currentUserId && apiGroup.leader_id === this.currentUserId) {
       try {
         trip = await tripsApi.createTrip(apiGroup.id, { destination_name: apiGroup.destination_name ?? undefined });
+        trip = await tripsApi.startTrip(trip.id);
       } catch (tripErr) {
         console.warn('Could not auto-create trip on join:', tripErr);
       }
@@ -358,7 +364,8 @@ class RallyGroupService implements GroupService {
     destLng: number,
     route: { lat: number; lng: number }[],
     distanceMeters: number,
-    durationSeconds: number
+    durationSeconds: number,
+    waypoints?: Array<{ name?: string; lat: number; lng: number; order?: number }>
   ): Promise<void> {
     if (!this.group) return;
     this.group = {
@@ -367,6 +374,7 @@ class RallyGroupService implements GroupService {
       destinationLat: destLat,
       destinationLng: destLng,
       route: route.map((p) => ({ lat: p.lat, lng: p.lng })),
+      waypoints: waypoints ?? this.group.waypoints ?? [],
       trip: {
         ...this.group.trip,
         distanceKm: Math.round((distanceMeters / 1000) * 10) / 10,
@@ -669,6 +677,15 @@ class RallyGroupService implements GroupService {
       }
     }
 
+    if (trip.status === 'CREATED' && this.currentUserId && apiGroup.leader_id === this.currentUserId) {
+      try {
+        trip = await tripsApi.startTrip(trip.id);
+        this.apiTrip = trip;
+      } catch (err) {
+        console.warn('Could not auto-start created trip in attachToTrip:', err);
+      }
+    }
+
     // Set an immediate baseline group state so requireGroup() succeeds
     // and callers/UI never see null even before the first refresh completes
     const startedAt = trip.started_at ? new Date(trip.started_at).getTime() : Date.now();
@@ -809,7 +826,15 @@ class RallyGroupService implements GroupService {
     this.messageListeners.forEach((listener) => listener(message));
     switch (message.type) {
       case 'trip_state':
-        for (const member of message.data.members) this.livePositions.set(member.user_id, member);
+        for (const member of message.data.members) {
+          const existing = this.livePositions.get(member.user_id);
+          this.livePositions.set(member.user_id, {
+            ...member,
+            latitude: (member.latitude != null && member.latitude !== 0) ? member.latitude : (existing?.latitude ?? member.latitude),
+            longitude: (member.longitude != null && member.longitude !== 0) ? member.longitude : (existing?.longitude ?? member.longitude),
+            status: member.status || (existing?.status ?? 'ONLINE'),
+          });
+        }
         this.rebuildGroup();
         break;
       case 'location_update': {
@@ -822,10 +847,11 @@ class RallyGroupService implements GroupService {
           break;
         }
         const existing = this.livePositions.get(userId);
+        const groupMember = this.group?.members.find((m) => m.id === userId);
         this.livePositions.set(userId, {
           user_id: userId,
-          name: existing?.name ?? null,
-          role: existing?.role ?? 'MEMBER',
+          name: existing?.name ?? groupMember?.name ?? null,
+          role: existing?.role ?? (groupMember?.role === 'Leader' ? 'LEADER' : 'MEMBER'),
           latitude: lat,
           longitude: lng,
           accuracy: payload.accuracy ?? null,
@@ -839,7 +865,27 @@ class RallyGroupService implements GroupService {
       }
       case 'presence_update': {
         const existing = this.livePositions.get(message.data.user_id);
-        if (existing) this.livePositions.set(message.data.user_id, { ...existing, status: message.data.status });
+        const groupMember = this.group?.members.find((m) => m.id === message.data.user_id);
+        if (existing) {
+          this.livePositions.set(message.data.user_id, {
+            ...existing,
+            status: message.data.status,
+            recorded_at: message.data.status === 'OFFLINE' ? (existing.recorded_at || new Date().toISOString()) : new Date().toISOString(),
+          });
+        } else {
+          this.livePositions.set(message.data.user_id, {
+            user_id: message.data.user_id,
+            name: groupMember?.name ?? null,
+            role: groupMember?.role === 'Leader' ? 'LEADER' : 'MEMBER',
+            latitude: groupMember?.lat ?? null,
+            longitude: groupMember?.lng ?? null,
+            accuracy: null,
+            speed: null,
+            heading: null,
+            recorded_at: new Date().toISOString(),
+            status: message.data.status,
+          });
+        }
         this.rebuildGroup();
         break;
       }
@@ -1028,9 +1074,11 @@ class RallyGroupService implements GroupService {
       const live = this.livePositions.get(m.user_id);
       const dashboardEntry = dashboardByUser.get(m.user_id);
       const alert = alertsByUser.get(m.user_id);
-      const online = live?.status === 'ONLINE';
+      const isCurrent = m.user_id === this.currentUserId;
+      const isSocketConnected = this.connectionStatus === 'CONNECTED';
+      const online = live?.status === 'ONLINE' || (isCurrent && isSocketConnected);
 
-      const status: SafetyStatus = !online || dashboardEntry?.movement_state === 'OFFLINE'
+      const status: SafetyStatus = !online
         ? 'offline'
         : dashboardEntry?.movement_state === 'STALE'
           ? 'stale'
@@ -1040,20 +1088,34 @@ class RallyGroupService implements GroupService {
               ? 'warning'
               : 'safe';
 
+      const prevMember = this.group?.members.find((prev) => prev.id === m.user_id);
+      const lat = (live?.latitude != null && live.latitude !== 0)
+        ? live.latitude
+        : (prevMember && prevMember.lat !== 0 ? prevMember.lat : ((m as any).latitude ?? 0));
+      const lng = (live?.longitude != null && live.longitude !== 0)
+        ? live.longitude
+        : (prevMember && prevMember.lng !== 0 ? prevMember.lng : ((m as any).longitude ?? 0));
+
+      const lastSeen = live?.recorded_at
+        ? relativeTime(live.recorded_at)
+        : (prevMember?.lastSeen ?? 'Just now');
+
       return {
         id: m.user_id,
         name: m.name ?? 'Member',
         role: m.role === 'LEADER' ? 'Leader' : 'Member',
-        isCurrentUser: m.user_id === this.currentUserId,
+        isCurrentUser: isCurrent,
         online,
         status,
         arrivalStatus: (m as any).arrival_status ?? 'NOT_ARRIVED',
-        lat: live?.latitude ?? 0,
-        lng: live?.longitude ?? 0,
-        speedKmh: live?.speed != null ? Math.round(live.speed * 3.6) : 0,
-        headingDeg: live?.heading ?? 0,
-        distanceFromGroupM: dashboardEntry?.distance_from_group_center_meters != null ? Math.round(dashboardEntry.distance_from_group_center_meters) : 0,
-        lastSeen: relativeTime(live?.recorded_at),
+        lat,
+        lng,
+        speedKmh: live?.speed != null ? Math.round(live.speed * 3.6) : (prevMember?.speedKmh ?? 0),
+        headingDeg: live?.heading ?? (prevMember?.headingDeg ?? 0),
+        distanceFromGroupM: dashboardEntry?.distance_from_group_center_meters != null
+          ? Math.round(dashboardEntry.distance_from_group_center_meters)
+          : (prevMember?.distanceFromGroupM ?? 0),
+        lastSeen,
       };
     });
 
@@ -1094,6 +1156,7 @@ class RallyGroupService implements GroupService {
       activeSOS: this.activeSOS,
       groupHealth: dashboard?.group_health ?? null,
       route: this.group?.route ?? [],
+      waypoints: this.group?.waypoints ?? [],
       trip: {
         distanceKm: dashboard?.route?.distance_meters != null
           ? dashboard.route.distance_meters / 1000

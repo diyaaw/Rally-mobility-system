@@ -305,11 +305,15 @@ def _load_active_members(db: Session, group_id: uuid.UUID) -> List[dict]:
     "Database vs Redis responsibility" note in the README)."""
     rows = db.execute(
         select(GroupMember, Profile)
-        .join(Profile, GroupMember.user_id == Profile.id)
+        .outerjoin(Profile, GroupMember.user_id == Profile.id)
         .where(GroupMember.group_id == group_id, GroupMember.status == MemberStatus.ACTIVE)
     ).all()
     return [
-        {"user_id": member.user_id, "name": profile.full_name, "role": member.role.value}
+        {
+            "user_id": member.user_id,
+            "name": profile.full_name if profile and profile.full_name else f"Member {str(member.user_id)[:6]}",
+            "role": member.role.value,
+        }
         for member, profile in rows
     ]
 

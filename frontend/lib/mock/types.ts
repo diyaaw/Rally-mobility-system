@@ -74,6 +74,7 @@ export interface Group {
   activeSOS?: ApiSOSEvent[];
   groupHealth?: DashboardGroupHealth | null;
   route: RouteWaypoint[];
+  waypoints?: Array<{ name?: string; lat: number; lng: number; order?: number }>;
   trip: TripStats;
   risk: RiskAssessment;
   paused: boolean;

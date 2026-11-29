@@ -77,9 +77,8 @@ async def trip_websocket(websocket: WebSocket, trip_id: uuid.UUID) -> None:
     try:
         redis = get_redis()
     except RuntimeError:
-        await websocket.send_json(build_error("INTERNAL_ERROR", "Live tracking is temporarily unavailable."))
-        await websocket.close(code=_CLOSE_SERVER_ERROR)
-        return
+        redis = None
+        logger.warning("Redis is not configured — operating WebSocket in single-instance local mode for trip %s", trip_id)
 
     token = websocket.query_params.get("token")
     try:

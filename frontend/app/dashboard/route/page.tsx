@@ -287,7 +287,8 @@ export default function RoutePage() {
           destination.longitude,
           selectedRoute.coordinates,
           selectedRoute.distance,
-          selectedRoute.duration
+          selectedRoute.duration,
+          waypoints.map((w, i) => ({ name: w.dest.name, lat: w.dest.latitude, lng: w.dest.longitude, order: i + 1 }))
         );
         await groupService.startTrip();
         router.push('/dashboard/trip');
@@ -397,6 +398,7 @@ export default function RoutePage() {
               <div className="h-[50vh] lg:h-[70vh] min-h-[400px] w-full rounded-2xl overflow-hidden border border-border bg-card">
                 <LiveMap
                   customDestination={primaryDest}
+                  waypoints={waypoints.map((w, i) => ({ name: w.dest.name, lat: w.dest.latitude, lng: w.dest.longitude, order: i + 1 }))}
                   routeAlternatives={routeAlternatives.map((r) => ({
                     id: r.id,
                     coordinates: r.coordinates,

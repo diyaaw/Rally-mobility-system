@@ -22,7 +22,7 @@ export interface GroupService {
   pauseTrip(): void;
   resumeTrip(): void;
   endTrip(): Promise<TripSummary>;
-  setTripRoute(destination: string, destLat: number, destLng: number, route: {lat: number, lng: number}[], distanceMeters: number, durationSeconds: number): void | Promise<void>;
+  setTripRoute(destination: string, destLat: number, destLng: number, route: {lat: number, lng: number}[], distanceMeters: number, durationSeconds: number, waypoints?: Array<{ name?: string; lat: number; lng: number; order?: number }>): void | Promise<void>;
   startTrip(): void | Promise<void>;
   setMeetupLocation?(meetupName: string, lat: number, lng: number): Promise<void>;
   updateReadiness?(arrivalStatus: 'NOT_ARRIVED' | 'ARRIVED' | 'READY'): Promise<void>;
