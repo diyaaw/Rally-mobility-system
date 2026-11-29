@@ -104,7 +104,14 @@ def test_initial_session_released_after_connect_and_idle_ws_holds_zero_sessions(
         patch("app.api.websocket.SessionLocal", side_effect=session_factory),
     ):
         with client.websocket_connect(f"{settings.API_V1_STR}/ws/trips/{trip_id}?token={token}") as ws:
-            snap = ws.receive_json()
+            # Receive initial frame(s) until trip_state is received (presence_update may arrive first)
+            snap = None
+            for _ in range(5):
+                frame = ws.receive_json()
+                if frame.get("type") == "trip_state":
+                    snap = frame
+                    break
+            assert snap is not None
             assert snap["type"] == "trip_state"
             # While the WebSocket is STILL OPEN and idle, the initial DB session MUST already be closed!
             assert init_session.closed is True
