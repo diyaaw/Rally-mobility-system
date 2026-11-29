@@ -1,5 +1,6 @@
 import secrets
 import uuid
+from datetime import datetime, timezone
 from typing import List, Optional
 
 from fastapi import HTTPException, status
@@ -166,8 +167,8 @@ def get_group_members_with_profiles(db: Session, group_id: uuid.UUID):
             "avatar_url": profile.avatar_url if profile else None,
             "role": member.role,
             "status": member.status,
-            "joined_at": member.joined_at,
-            "arrival_status": getattr(member, "arrival_status", ArrivalStatus.PENDING),
+            "joined_at": getattr(member, "joined_at", None) or datetime.now(timezone.utc),
+            "arrival_status": getattr(member, "arrival_status", None) or ArrivalStatus.PENDING,
             "last_seen": getattr(member, "last_seen_at", None),
         })
     return [GroupMemberResponse(**m) for m in members_data]
