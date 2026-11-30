@@ -129,12 +129,14 @@ function MapContent({
       let changed = false;
       const next = new Map(prev);
       for (const m of group.members) {
-        if (m.lat && m.lng && (m.lat !== 0 || m.lng !== 0)) {
+        const lat = Number(m.lat);
+        const lng = Number(m.lng);
+        if (Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0)) {
           const existing = next.get(m.id);
-          if (!existing || existing.lat !== m.lat || existing.lng !== m.lng) {
+          if (!existing || existing.lat !== lat || existing.lng !== lng) {
             next.set(m.id, {
-              lat: m.lat,
-              lng: m.lng,
+              lat,
+              lng,
               speedKmh: m.speedKmh,
               headingDeg: m.headingDeg,
               updatedAt: existing?.updatedAt ?? Date.now(),
@@ -154,30 +156,34 @@ function MapContent({
 
     const unsubMessages = rallyGroupService.subscribeMessages((msg: ServerMessage) => {
       try {
-        if (msg.type === 'trip_state') {
+        const msgType = (msg as any).type as string;
+        if (msgType === 'trip_state') {
           const members = (msg as any).data?.members || [];
           setLivePositions((prev) => {
             const next = new Map(prev);
             for (const m of members) {
-              if (m.latitude && m.longitude && (m.latitude !== 0 || m.longitude !== 0)) {
+              const lat = Number(m.latitude);
+              const lng = Number(m.longitude);
+              if (Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0)) {
+                const rawSpd = m.speed_m_s ?? m.speed;
                 next.set(m.user_id, {
-                  lat: m.latitude,
-                  lng: m.longitude,
-                  speedKmh: m.speed != null ? Math.round(m.speed * 3.6) : undefined,
-                  headingDeg: m.heading ?? undefined,
+                  lat,
+                  lng,
+                  speedKmh: rawSpd != null && Number.isFinite(Number(rawSpd)) ? Math.round(Number(rawSpd) * 3.6) : undefined,
+                  headingDeg: m.heading != null && Number.isFinite(Number(m.heading)) ? Number(m.heading) : undefined,
                   updatedAt: Date.now(),
                 });
               }
             }
             return next;
           });
-        } else if (msg.type === 'location_update') {
+        } else if (msgType === 'location_update' || msgType === 'LOCATION_UPDATE') {
           const payload: any = (msg as any).data || msg;
           const userId = payload.user_id || payload.userId;
           if (!userId) return;
 
-          const lat = typeof payload.latitude === 'number' ? payload.latitude : parseFloat(payload.latitude);
-          const lng = typeof payload.longitude === 'number' ? payload.longitude : parseFloat(payload.longitude);
+          const lat = Number(payload.latitude);
+          const lng = Number(payload.longitude);
 
           // Gracefully validate coordinates (ignore NaN, Inf, Null Island (0,0), out of bounds)
           if (
@@ -192,7 +198,8 @@ function MapContent({
             return;
           }
 
-          const rawSpeed = payload.speed != null ? Number(payload.speed) : undefined;
+          const rawSpd = payload.speed_m_s ?? payload.speed;
+          const rawSpeed = rawSpd != null ? Number(rawSpd) : undefined;
           const rawHeading = payload.heading != null ? Number(payload.heading) : undefined;
 
           setLivePositions((prev) => {

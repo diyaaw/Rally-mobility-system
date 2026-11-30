@@ -1,3 +1,4 @@
+import logging
 import math
 import uuid
 from datetime import datetime
@@ -88,7 +89,9 @@ async def submit_location_endpoint(
         )
         await publish_event(redis, str(trip.id), event, exclude_user_id=str(uid))
     except Exception:
-        pass
+        logging.getLogger("rally.locations").exception(
+            "Failed to update live state or broadcast location for trip %s user %s", trip.id, uid
+        )
     return recorded
 
 

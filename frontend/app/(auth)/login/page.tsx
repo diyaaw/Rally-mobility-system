@@ -10,12 +10,18 @@ import SocialButton from '@/components/auth/SocialButton';
 import AuthInput from '@/components/auth/AuthInput';
 import { useAuth } from '@/lib/auth/AuthProvider';
 import { supabase } from '@/lib/supabase/client';
+import { loginSchema } from '@/lib/validation';
 
 const STEPS = [
   { number: 1, text: 'Sign in to your account' },
   { number: 2, text: 'Open your live dashboard' },
   { number: 3, text: 'Pick up where you left off' },
 ];
+
+type FieldErrors = {
+  email?: string;
+  password?: string;
+};
 
 export default function LoginPage() {
   const router = useRouter();
@@ -25,24 +31,44 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
 
   const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
 
   const handleOAuth = async (provider: 'google' | 'github') => {
+    if (loading) return;
     await supabase.auth.signInWithOAuth({
       provider,
       options: {
-        redirectTo: `${window.location.origin}/dashboard`
-      }
+        redirectTo: `${window.location.origin}/dashboard`,
+      },
     });
   };
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (loading) return;
-    setLoading(true);
+
     setError('');
-    
-    const { error: signInError } = await signInWithPassword(email, password);
-    
+    const parsed = loginSchema.safeParse({ email, password });
+    if (!parsed.success) {
+      const nextErrors: FieldErrors = {};
+      for (const issue of parsed.error.issues) {
+        const key = issue.path[0] as keyof FieldErrors | undefined;
+        if (key && !nextErrors[key]) {
+          nextErrors[key] = issue.message;
+        }
+      }
+      setFieldErrors(nextErrors);
+      return;
+    }
+
+    setFieldErrors({});
+    setLoading(true);
+
+    const { error: signInError } = await signInWithPassword(
+      parsed.data.email,
+      parsed.data.password
+    );
+
     if (signInError) {
       setError(signInError);
       setLoading(false);
@@ -110,22 +136,46 @@ export default function LoginPage() {
             </div>
           </div>
 
-          <form onSubmit={handleSubmit} className="space-y-4">
-            {error && <p className="text-red-500 text-sm">{error}</p>}
-            <AuthInput label="Email" type="email" value={email} onChange={setEmail} placeholder="name@company.com" required />
+          <form onSubmit={handleSubmit} noValidate className="space-y-4">
+            {error && (
+              <p role="alert" className="text-red-500 text-sm">
+                {error}
+              </p>
+            )}
+            <AuthInput
+              label="Email"
+              type="email"
+              value={email}
+              onChange={(val) => {
+                setEmail(val);
+                if (fieldErrors.email) setFieldErrors((prev) => ({ ...prev, email: undefined }));
+              }}
+              placeholder="name@company.com"
+              autoComplete="email"
+              disabled={loading}
+              error={fieldErrors.email}
+              required
+            />
             <AuthInput
               label="Password"
               type="password"
               value={password}
-              onChange={setPassword}
+              onChange={(val) => {
+                setPassword(val);
+                if (fieldErrors.password) setFieldErrors((prev) => ({ ...prev, password: undefined }));
+              }}
               placeholder="••••••••"
+              autoComplete="current-password"
+              disabled={loading}
+              error={fieldErrors.password}
               required
             />
 
             <button
               type="submit"
               disabled={loading}
-              className="w-full h-14 bg-foreground text-background font-semibold rounded-full hover:bg-white/90 active:scale-[0.98] transition-all mt-4 flex items-center justify-center gap-2 disabled:opacity-70"
+              aria-busy={loading}
+              className="w-full h-14 bg-foreground text-background font-semibold rounded-full hover:bg-white/90 active:scale-[0.98] transition-all mt-4 flex items-center justify-center gap-2 disabled:opacity-70 disabled:cursor-not-allowed"
             >
               {loading ? 'Signing In…' : 'Sign In'}
               {!loading && <ArrowRight className="w-4 h-4" />}

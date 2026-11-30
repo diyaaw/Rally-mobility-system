@@ -13,7 +13,7 @@ from app.core.database import get_db
 from app.core.redis import get_redis
 from app.dependencies.auth import get_current_user_id
 from app.dependencies.group import require_group_member
-from app.dependencies.trip import require_trip_creator_or_leader, require_trip_member
+from app.dependencies.trip import require_trip_creator_or_leader, require_trip_member, verify_trip_leader
 from app.models.enums import TripStatus
 from app.models.group_member import GroupMember
 from app.models.trip import Trip
@@ -111,7 +111,7 @@ def get_trip_endpoint(trip: Trip = Depends(require_trip_member)):
 @router.post("/trips/{trip_id}/start", response_model=TripResponse)
 def start_trip_endpoint(
     data: Optional[TripStart] = None,
-    trip: Trip = Depends(require_trip_creator_or_leader),
+    trip: Trip = Depends(verify_trip_leader),
     db: Session = Depends(get_db),
 ):
     """CREATED -> ACTIVE. Rejected with 409 if the group already has
@@ -131,7 +131,7 @@ def start_trip_endpoint(
 
 @router.post("/trips/{trip_id}/end", response_model=TripResponse)
 async def end_trip_endpoint(
-    trip: Trip = Depends(require_trip_creator_or_leader),
+    trip: Trip = Depends(verify_trip_leader),
     db: Session = Depends(get_db),
 ):
     """ACTIVE -> COMPLETED. Also tells any live WebSocket connections for

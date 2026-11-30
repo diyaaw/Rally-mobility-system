@@ -1,4 +1,7 @@
+import asyncio
+
 from fastapi import APIRouter, Response, status
+from starlette.concurrency import run_in_threadpool
 
 from app.core.config import settings
 from app.core.database import check_database_connection
@@ -69,3 +72,19 @@ async def readiness(response: Response) -> ReadinessResponse:
         database="ok" if database_ok else "unavailable",
         redis="ok" if redis_ok else "unavailable",
     )
+
+
+@router.get("/health/db")
+async def health_db(response: Response) -> dict:
+    """Lightweight database health check running `SELECT 1` with a 2-second timeout."""
+    if not settings.DATABASE_URL:
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        return {"status": "unhealthy", "database": "not_configured"}
+    try:
+        ok = await asyncio.wait_for(run_in_threadpool(check_database_connection, 2.0), timeout=2.5)
+    except asyncio.TimeoutError:
+        ok = False
+    if ok:
+        return {"status": "healthy", "database": "connected"}
+    response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    return {"status": "unhealthy", "database": "unreachable"}

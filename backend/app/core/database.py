@@ -23,15 +23,40 @@ class Base(DeclarativeBase):
 
 
 def _normalize_driver(database_url: str) -> str:
-    """requirements.txt installs psycopg (v3), not psycopg2. Supabase (and
-    most docs) hand out connection strings as a bare `postgresql://`, which
-    SQLAlchemy resolves to the legacy psycopg2 dialect by default — that
-    import fails since psycopg2 was never installed. Rewrite to the
-    dialect that's actually present instead of requiring every DATABASE_URL
-    to be hand-edited with `+psycopg`."""
-    if database_url.startswith("postgresql://"):
-        return "postgresql+psycopg://" + database_url[len("postgresql://") :]
-    return database_url
+    """requirements.txt installs psycopg (v3), not psycopg2. Normalize
+    `postgres://`, `postgresql://`, and `postgresql+psycopg2://` to
+    `postgresql+psycopg://`."""
+    url = database_url.strip()
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg://" + url[len("postgres://") :]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + url[len("postgresql://") :]
+    if url.startswith("postgresql+psycopg2://"):
+        return "postgresql+psycopg://" + url[len("postgresql+psycopg2://") :]
+    return url
+
+
+def _build_connect_args(database_url: str) -> dict:
+    """Builds psycopg v3 / PgBouncer-safe connection arguments:
+    - prepare_threshold=None disables client-side prepared statements so
+      Supabase Transaction Pooler (port 6543 / PgBouncer) never fails with
+      DuplicatePreparedStatement errors.
+    - TCP keepalives detect and recover from silent firewall/idle SSL drops.
+    """
+    if not database_url.startswith("postgresql+psycopg://"):
+        return {}
+    args: dict = {
+        "prepare_threshold": None,
+        "connect_timeout": 10,
+        "application_name": "rally_api",
+        "keepalives": 1,
+        "keepalives_idle": 30,
+        "keepalives_interval": 10,
+        "keepalives_count": 5,
+    }
+    if ("supabase.co" in database_url or "pooler.supabase.com" in database_url) and "sslmode=" not in database_url:
+        args["sslmode"] = "require"
+    return args
 
 
 def _build_engine():
@@ -41,8 +66,9 @@ def _build_engine():
         # a .env is configured, which the test suite relies on.
         logger.warning("DATABASE_URL is not set - database calls will fail until it is configured.")
         return None
+    normalized_url = _normalize_driver(settings.DATABASE_URL)
     return create_engine(
-        _normalize_driver(settings.DATABASE_URL),
+        normalized_url,
         # Part 6 — Database resilience: a bounded, reused connection pool
         # instead of one connection per request. pool_pre_ping issues a
         # cheap liveness check before handing out a pooled connection, so
@@ -55,6 +81,7 @@ def _build_engine():
         max_overflow=settings.DATABASE_MAX_OVERFLOW,
         pool_timeout=settings.DATABASE_POOL_TIMEOUT_SECONDS,
         pool_recycle=settings.DATABASE_POOL_RECYCLE_SECONDS,
+        connect_args=_build_connect_args(normalized_url),
         future=True,
     )
 
@@ -126,12 +153,18 @@ def close_database() -> None:
         engine.dispose()
 
 
-def check_database_connection() -> bool:
-    """Used by /health — never raises, just reports reachability."""
+def check_database_connection(timeout_seconds: float = 2.0) -> bool:
+    """Used by /health and /health/db — never raises, just reports reachability
+    within a bounded statement timeout."""
     if engine is None:
         return False
     try:
         with engine.connect() as conn:
+            timeout_ms = max(500, int(timeout_seconds * 1000))
+            try:
+                conn.execute(text(f"SET LOCAL statement_timeout = {timeout_ms}"))
+            except Exception:
+                pass
             conn.execute(text("SELECT 1"))
         return True
     except Exception as exc:

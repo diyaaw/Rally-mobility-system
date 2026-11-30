@@ -212,10 +212,13 @@ class ConnectionManager:
         else:
             payload = str(message)
 
-        for ws in list(connections):
-            try:
-                await ws.send_text(payload)
-            except Exception:
+        # Fan out concurrently so one slow/stalled WebSocket never delays other members
+        results = await asyncio.gather(
+            *(ws.send_text(payload) for ws in list(connections)),
+            return_exceptions=True,
+        )
+        for res in results:
+            if isinstance(res, Exception):
                 logger.debug("Failed to send to a WebSocket; its own handler loop will clean it up.")
 
     async def _subscribe_loop(self, redis: Redis, trip_id: str) -> None:

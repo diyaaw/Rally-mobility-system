@@ -849,30 +849,37 @@ class RallyGroupService implements GroupService {
     // Forward to useRealtime subscribers first, before internal processing,
     // so UI can react to the raw message while the service updates state.
     this.messageListeners.forEach((listener) => listener(message));
-    switch (message.type) {
+    switch (message.type as string) {
       case 'trip_state':
-        for (const member of message.data.members) {
+        for (const member of (message as any).data.members) {
           const existing = this.livePositions.get(member.user_id);
+          const rawLat = member.latitude != null ? Number(member.latitude) : NaN;
+          const rawLng = member.longitude != null ? Number(member.longitude) : NaN;
+          const hasValidCoords = Number.isFinite(rawLat) && Number.isFinite(rawLng) && (rawLat !== 0 || rawLng !== 0);
+          const rawSpeed = (member as any).speed_m_s ?? member.speed;
           this.livePositions.set(member.user_id, {
             ...member,
-            latitude: (member.latitude != null && member.latitude !== 0) ? member.latitude : (existing?.latitude ?? member.latitude),
-            longitude: (member.longitude != null && member.longitude !== 0) ? member.longitude : (existing?.longitude ?? member.longitude),
+            latitude: hasValidCoords ? rawLat : (existing?.latitude ?? null),
+            longitude: hasValidCoords ? rawLng : (existing?.longitude ?? null),
+            speed: rawSpeed != null ? Number(rawSpeed) : (existing?.speed ?? null),
+            heading: member.heading != null ? Number(member.heading) : (existing?.heading ?? null),
             status: member.status || (existing?.status ?? 'ONLINE'),
           });
         }
         this.rebuildGroup();
         break;
+      case 'LOCATION_UPDATE':
       case 'location_update': {
         const payload: any = (message as any).data || message;
         const userId = payload.user_id || payload.userId;
         if (!userId) break;
-        const lat = typeof payload.latitude === 'number' ? payload.latitude : parseFloat(payload.latitude);
-        const lng = typeof payload.longitude === 'number' ? payload.longitude : parseFloat(payload.longitude);
-        if (isNaN(lat) || isNaN(lng) || !isFinite(lat) || !isFinite(lng) || (lat === 0 && lng === 0)) {
+        const lat = Number(payload.latitude);
+        const lng = Number(payload.longitude);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
           break;
         }
         const existing = this.livePositions.get(userId);
-        const incomingIso = payload.recorded_at || payload.timestamp || new Date().toISOString();
+        const incomingIso = payload.recorded_at || payload.updated_at || payload.timestamp || new Date().toISOString();
         if (existing?.recorded_at) {
           const existingMs = Date.parse(existing.recorded_at);
           const incomingMs = Date.parse(incomingIso);
@@ -880,6 +887,9 @@ class RallyGroupService implements GroupService {
             break; // Ignore stale out-of-order location update
           }
         }
+        const rawSpeed = payload.speed_m_s ?? payload.speed;
+        const parsedSpeed = rawSpeed != null && Number.isFinite(Number(rawSpeed)) ? Number(rawSpeed) : null;
+        const parsedHeading = payload.heading != null && Number.isFinite(Number(payload.heading)) ? Number(payload.heading) : null;
         const groupMember = this.group?.members.find((m) => m.id === userId);
         this.livePositions.set(userId, {
           user_id: userId,
@@ -887,9 +897,9 @@ class RallyGroupService implements GroupService {
           role: existing?.role ?? (groupMember?.role === 'Leader' ? 'LEADER' : 'MEMBER'),
           latitude: lat,
           longitude: lng,
-          accuracy: payload.accuracy ?? null,
-          speed: payload.speed ?? null,
-          heading: payload.heading ?? null,
+          accuracy: payload.accuracy != null ? Number(payload.accuracy) : null,
+          speed: parsedSpeed,
+          heading: parsedHeading,
           recorded_at: incomingIso,
           status: 'ONLINE',
         });
@@ -949,16 +959,26 @@ class RallyGroupService implements GroupService {
       case 'alert':
       case 'alert_updated':
         try {
-          const alertData = (message as any).data?.alert || (message as any).data;
-          const eventId = alertData?.id || `alert-${Date.now()}`;
-          const sev = alertData?.severity === 'CRITICAL' ? 'CRITICAL' : 'WARNING';
+          const rawAlert = (message as any).data?.alert || (message as any).data;
+          const alertId = rawAlert?.id ?? rawAlert?.alert_id;
+          const eventId = alertId || `alert-${Date.now()}`;
+          const sev = rawAlert?.severity === 'CRITICAL' ? 'CRITICAL' : 'WARNING';
           triggerAlertSound(eventId, sev);
-          if (alertData && alertData.id) {
-            const isResolved = alertData.status === 'RESOLVED';
+          if (rawAlert && alertId) {
+            const normalizedAlert: ApiAlert = {
+              ...rawAlert,
+              id: alertId,
+              status: rawAlert.status ?? 'ACTIVE',
+              created_at: rawAlert.created_at ?? new Date().toISOString(),
+            };
+            const isResolved = normalizedAlert.status === 'RESOLVED';
             if (isResolved) {
-              this.activeAlerts = this.activeAlerts.filter((a) => a.id !== alertData.id);
+              this.activeAlerts = this.activeAlerts.filter((a) => a.id !== alertId);
             } else {
-              this.activeAlerts = [alertData, ...this.activeAlerts.filter((a) => a.id !== alertData.id)];
+              this.activeAlerts = [
+                normalizedAlert,
+                ...this.activeAlerts.filter((a) => a.id !== alertId),
+              ];
             }
             this.rebuildGroup();
           }
@@ -966,18 +986,34 @@ class RallyGroupService implements GroupService {
           // Non-blocking
         }
         break;
+      case 'SOS_TRIGGERED':
       case 'sos':
       case 'sos_updated':
         try {
-          const sosData = (message as any).data?.sos || (message as any).data;
-          const eventId = sosData?.id || `sos-${Date.now()}`;
+          const rawSos = (message as any).data?.sos || (message as any).data;
+          const sosId = rawSos?.id ?? rawSos?.sos_id;
+          const eventId = sosId || `sos-${Date.now()}`;
           triggerAlertSound(eventId, 'EMERGENCY');
-          if (sosData && sosData.id) {
-            const isResolvedOrCancelled = sosData.status === 'RESOLVED' || sosData.status === 'CANCELLED';
+          if (rawSos && sosId) {
+            const normalizedSos: ApiSOSEvent = {
+              ...rawSos,
+              id: sosId,
+              trip_id: rawSos.trip_id ?? this.apiTrip?.id ?? '',
+              latitude: Number(rawSos.latitude ?? 0),
+              longitude: Number(rawSos.longitude ?? 0),
+              status: rawSos.status ?? 'ACTIVE',
+              triggered_at: rawSos.triggered_at ?? new Date().toISOString(),
+              created_at: rawSos.created_at ?? rawSos.triggered_at ?? new Date().toISOString(),
+            };
+            const isResolvedOrCancelled =
+              normalizedSos.status === 'RESOLVED' || normalizedSos.status === 'CANCELLED';
             if (isResolvedOrCancelled) {
-              this.activeSOS = this.activeSOS.filter((s) => s.id !== sosData.id);
+              this.activeSOS = this.activeSOS.filter((s) => s.id !== sosId);
             } else {
-              this.activeSOS = [sosData, ...this.activeSOS.filter((s) => s.id !== sosData.id)];
+              this.activeSOS = [
+                normalizedSos,
+                ...this.activeSOS.filter((s) => s.id !== sosId),
+              ];
             }
             this.rebuildGroup();
           }
@@ -1153,12 +1189,16 @@ class RallyGroupService implements GroupService {
       const online = live?.status === 'ONLINE' || (isCurrent && isSocketConnected);
 
       const prevMember = this.group?.members.find((prev) => prev.id === m.user_id);
-      const lat = (live?.latitude != null && live.latitude !== 0)
-        ? live.latitude
-        : (prevMember && prevMember.lat !== 0 ? prevMember.lat : ((m as any).latitude ?? 0));
-      const lng = (live?.longitude != null && live.longitude !== 0)
-        ? live.longitude
-        : (prevMember && prevMember.lng !== 0 ? prevMember.lng : ((m as any).longitude ?? 0));
+      const liveLat = live?.latitude != null ? Number(live.latitude) : NaN;
+      const liveLng = live?.longitude != null ? Number(live.longitude) : NaN;
+      const fallbackLat = Number((m as any).latitude ?? 0);
+      const fallbackLng = Number((m as any).longitude ?? 0);
+      const lat = Number.isFinite(liveLat) && liveLat !== 0
+        ? liveLat
+        : (prevMember && prevMember.lat !== 0 ? prevMember.lat : (Number.isFinite(fallbackLat) ? fallbackLat : 0));
+      const lng = Number.isFinite(liveLng) && liveLng !== 0
+        ? liveLng
+        : (prevMember && prevMember.lng !== 0 ? prevMember.lng : (Number.isFinite(fallbackLng) ? fallbackLng : 0));
 
       const locationSharing = Boolean((lat !== 0 || lng !== 0) && (live?.recorded_at || prevMember?.locationSharing));
 

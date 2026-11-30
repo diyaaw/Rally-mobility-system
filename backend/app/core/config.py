@@ -8,8 +8,9 @@ fails loudly instead of silently falling back to a bogus value.
 from functools import lru_cache
 from pathlib import Path
 from typing import List, Optional
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
-from pydantic import model_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Recognized ENVIRONMENT values are "development" | "test" | "production"
@@ -64,6 +65,33 @@ class Settings(BaseSettings):
     # Direct (session-mode) Postgres URL for Alembic migrations -- avoids
     # pgBouncer transaction-pooler prepared-statement limitations.
     DIRECT_DATABASE_URL: Optional[str] = None
+
+    @field_validator("DATABASE_URL", "DIRECT_DATABASE_URL", mode="before")
+    @classmethod
+    def _sanitize_database_url(cls, value: Optional[str]) -> Optional[str]:
+        """Normalizes postgres:// / postgresql:// to postgresql+psycopg:// and
+        enforces sslmode=require for Supabase hosts when omitted."""
+        if not value or not isinstance(value, str):
+            return value
+        url = value.strip()
+        if url.startswith("postgres://"):
+            url = "postgresql+psycopg://" + url[len("postgres://") :]
+        elif url.startswith("postgresql://"):
+            url = "postgresql+psycopg://" + url[len("postgresql://") :]
+        elif url.startswith("postgresql+psycopg2://"):
+            url = "postgresql+psycopg://" + url[len("postgresql+psycopg2://") :]
+
+        try:
+            parsed = urlparse(url)
+            host = (parsed.hostname or "").lower()
+            if "supabase.co" in host or "pooler.supabase.com" in host:
+                query_params = dict(parse_qsl(parsed.query, keep_blank_values=True))
+                if "sslmode" not in query_params:
+                    query_params["sslmode"] = "require"
+                    url = urlunparse(parsed._replace(query=urlencode(query_params)))
+        except Exception:
+            pass
+        return url
 
     # --- Redis (live trip state — see app/core/redis.py) ---
     REDIS_URL: Optional[str] = None

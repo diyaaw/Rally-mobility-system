@@ -141,6 +141,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   let response = await doFetch(token);
 
   if (response.status === 401 && !skipAuth && token !== null) {
+    // Attempt silent session refresh when backend returns 401 (including WWW-Authenticate: Bearer error="token_expired")
     const refreshed = await refreshAccessToken();
     if (refreshed) {
       response = await doFetch(refreshed);
@@ -148,6 +149,8 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   }
 
   if (response.status === 401 && !skipAuth) {
+    // Clear stale local/cookie session before redirecting so middleware doesn't loop
+    await supabase.auth.signOut().catch(() => {});
     redirectToLogin();
   }
 

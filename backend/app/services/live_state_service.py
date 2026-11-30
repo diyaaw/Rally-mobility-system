@@ -23,39 +23,103 @@ from app.core.redis_keys import live_location_key, presence_key, trip_users_key
 logger = logging.getLogger("rally.services.live_state")
 
 
+def _extract_numeric_coords(row: Any) -> tuple[Optional[float], Optional[float]]:
+    """Extracts numeric (latitude, longitude) floats from a LocationHistory row.
+    Falls back to parsing PostGIS WKB/WKT Geography(POINT, 4326) if scalar columns
+    are missing, ensuring raw WKB hex strings never leak to Redis/WebSockets."""
+    lat = row.latitude
+    lon = row.longitude
+    if lat is not None and lon is not None:
+        return float(lat), float(lon)
+    geom = getattr(row, "location", None)
+    if geom is not None:
+        try:
+            from geoalchemy2.shape import to_shape
+            pt = to_shape(geom)
+            # PostGIS POINT is (x=longitude, y=latitude)
+            return float(pt.y), float(pt.x)
+        except Exception:
+            pass
+    return (float(lat) if lat is not None else None), (float(lon) if lon is not None else None)
+
+
 def _fetch_locations_from_db(
     trip_id: uuid.UUID,
     user_ids: Optional[List[uuid.UUID]] = None,
     db: Optional[Session] = None,
 ) -> Dict[str, Dict[str, Any]]:
-    """Fallback: query active member locations directly from Supabase PostgreSQL tables."""
+    """Fallback: query active member locations directly from Supabase PostgreSQL tables
+    with explicit numeric ST_Y (latitude) / ST_X (longitude) coordinate extraction."""
     def _run_query(session: Session) -> Dict[str, Dict[str, Any]]:
+        from geoalchemy2 import Geometry
+        from geoalchemy2.functions import ST_X, ST_Y
+        from sqlalchemy import cast
         from app.models.location_history import LocationHistory
 
+        # Prefer explicit PostGIS ST_Y (lat) / ST_X (lon) extraction alongside scalar columns
         stmt = (
-            select(LocationHistory)
+            select(
+                LocationHistory,
+                ST_Y(cast(LocationHistory.location, Geometry)).label("geom_lat"),
+                ST_X(cast(LocationHistory.location, Geometry)).label("geom_lon"),
+            )
             .where(LocationHistory.trip_id == trip_id)
             .order_by(LocationHistory.user_id, desc(LocationHistory.recorded_at))
         )
         if user_ids:
             stmt = stmt.where(LocationHistory.user_id.in_(user_ids))
 
-        rows = session.scalars(stmt).all()
         results: Dict[str, Dict[str, Any]] = {}
-        for row in rows:
-            uid_str = str(row.user_id)
-            if uid_str not in results:
-                results[uid_str] = {
-                    "user_id": uid_str,
-                    "trip_id": str(row.trip_id),
-                    "latitude": row.latitude,
-                    "longitude": row.longitude,
-                    "accuracy": row.accuracy,
-                    "speed": row.speed,
-                    "heading": row.heading,
-                    "recorded_at": row.recorded_at.isoformat() if hasattr(row.recorded_at, "isoformat") else str(row.recorded_at),
-                    "updated_at": row.created_at.isoformat() if hasattr(row.created_at, "isoformat") else str(row.created_at),
-                }
+        try:
+            rows = session.execute(stmt).all()
+            for row, geom_lat, geom_lon in rows:
+                uid_str = str(row.user_id)
+                if uid_str not in results:
+                    lat_val = float(geom_lat) if geom_lat is not None else _extract_numeric_coords(row)[0]
+                    lon_val = float(geom_lon) if geom_lon is not None else _extract_numeric_coords(row)[1]
+                    if lat_val is None or lon_val is None:
+                        continue
+                    spd = float(row.speed) if row.speed is not None else None
+                    results[uid_str] = {
+                        "user_id": uid_str,
+                        "trip_id": str(row.trip_id),
+                        "latitude": lat_val,
+                        "longitude": lon_val,
+                        "accuracy": float(row.accuracy) if row.accuracy is not None else None,
+                        "speed": spd,
+                        "speed_m_s": spd,
+                        "heading": float(row.heading) if row.heading is not None else None,
+                        "recorded_at": row.recorded_at.isoformat() if hasattr(row.recorded_at, "isoformat") else str(row.recorded_at),
+                        "updated_at": row.created_at.isoformat() if hasattr(row.created_at, "isoformat") else str(row.created_at),
+                    }
+        except Exception:
+            # Fallback for non-PostGIS / mocked test sessions
+            fallback_stmt = (
+                select(LocationHistory)
+                .where(LocationHistory.trip_id == trip_id)
+                .order_by(LocationHistory.user_id, desc(LocationHistory.recorded_at))
+            )
+            if user_ids:
+                fallback_stmt = fallback_stmt.where(LocationHistory.user_id.in_(user_ids))
+            for row in session.scalars(fallback_stmt).all():
+                uid_str = str(row.user_id)
+                if uid_str not in results:
+                    lat_val, lon_val = _extract_numeric_coords(row)
+                    if lat_val is None or lon_val is None:
+                        continue
+                    spd = float(row.speed) if row.speed is not None else None
+                    results[uid_str] = {
+                        "user_id": uid_str,
+                        "trip_id": str(row.trip_id),
+                        "latitude": lat_val,
+                        "longitude": lon_val,
+                        "accuracy": float(row.accuracy) if row.accuracy is not None else None,
+                        "speed": spd,
+                        "speed_m_s": spd,
+                        "heading": float(row.heading) if row.heading is not None else None,
+                        "recorded_at": row.recorded_at.isoformat() if hasattr(row.recorded_at, "isoformat") else str(row.recorded_at),
+                        "updated_at": row.created_at.isoformat() if hasattr(row.created_at, "isoformat") else str(row.created_at),
+                    }
         return results
 
     if db is not None:
@@ -117,19 +181,43 @@ def _serialize_location(
     recorded_at: str,
     updated_at: str,
 ) -> str:
+    spd = float(speed) if speed is not None else None
     return json.dumps(
         {
             "user_id": str(user_id),
             "trip_id": str(trip_id),
-            "latitude": latitude,
-            "longitude": longitude,
-            "accuracy": accuracy,
-            "speed": speed,
-            "heading": heading,
+            "latitude": float(latitude),
+            "longitude": float(longitude),
+            "accuracy": float(accuracy) if accuracy is not None else None,
+            "speed": spd,
+            "speed_m_s": spd,
+            "heading": float(heading) if heading is not None else None,
             "recorded_at": recorded_at,
             "updated_at": updated_at,
         }
     )
+
+
+def _normalize_location_dict(data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Ensures cached Redis JSON always surfaces numeric floats for coordinates."""
+    try:
+        lat = float(data["latitude"])
+        lon = float(data["longitude"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    data["latitude"] = lat
+    data["longitude"] = lon
+    if data.get("speed") is not None:
+        data["speed"] = float(data["speed"])
+        data.setdefault("speed_m_s", data["speed"])
+    elif data.get("speed_m_s") is not None:
+        data["speed_m_s"] = float(data["speed_m_s"])
+        data["speed"] = data["speed_m_s"]
+    if data.get("accuracy") is not None:
+        data["accuracy"] = float(data["accuracy"])
+    if data.get("heading") is not None:
+        data["heading"] = float(data["heading"])
+    return data
 
 
 async def set_live_location(
@@ -184,7 +272,9 @@ async def get_live_location(
         try:
             raw = await redis.get(live_location_key(trip_id, user_id))
             if raw is not None:
-                return json.loads(raw)
+                parsed = _normalize_location_dict(json.loads(raw))
+                if parsed is not None:
+                    return parsed
         except (RedisTimeoutError, RedisConnectionError, Exception) as exc:
             logger.warning("Redis get_live_location failed for trip %s, user %s: %s", trip_id, user_id, exc)
 
@@ -212,7 +302,9 @@ async def get_live_locations(
             values = await redis.mget(keys)
             for user_id, raw in zip(user_ids, values):
                 if raw is not None:
-                    result[str(user_id)] = json.loads(raw)
+                    parsed = _normalize_location_dict(json.loads(raw))
+                    if parsed is not None:
+                        result[str(user_id)] = parsed
         except (RedisTimeoutError, RedisConnectionError, Exception) as exc:
             logger.warning("Redis get_live_locations (mget) failed for trip %s: %s", trip_id, exc)
             redis_failed = True

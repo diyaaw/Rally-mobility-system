@@ -1,19 +1,19 @@
 'use client';
 
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { createBrowserClient as createSupabaseBrowserClient } from '@supabase/ssr';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { env } from '@/lib/env';
 
 /**
- * One browser Supabase client for the whole app (Singleton pattern).
- * Supabase Auth is the ONLY thing this frontend uses Supabase's own client for —
- * every other read/write goes through FastAPI (see lib/api/client.ts).
+ * Browser-side Supabase client singleton using @supabase/ssr.
  *
- * A module-level singleton ensures exactly ONE GoTrueClient instance exists in the
- * browser context, preventing "Multiple GoTrueClient instances detected in the same browser context".
- */
-/**
- * Strict Singleton instance attached to globalThis so Next.js Fast Refresh
- * and HMR do not recreate GoTrueClient instances across re-evaluations.
+ * Security considerations:
+ * - Using `createBrowserClient` from `@supabase/ssr` persists session tokens in
+ *   cookies rather than solely in `localStorage`. This allows Next.js Edge
+ *   Middleware (`frontend/middleware.ts`) to inspect and refresh the session
+ *   before protected pages render.
+ * - Singleton on `globalThis` prevents multiple GoTrueClient instances and
+ *   duplicate token-refresh timers across React Fast Refresh / mounts.
  */
 interface GlobalWithSupabase {
   __rally_supabase_client__?: SupabaseClient;
@@ -29,7 +29,7 @@ export function getSupabaseClient(): SupabaseClient {
   const supabaseUrl = env.supabaseUrl || 'https://placeholder.supabase.co';
   const supabaseAnonKey = env.supabaseAnonKey || 'placeholder-anon-key';
 
-  const client = createClient(supabaseUrl, supabaseAnonKey, {
+  const client = createSupabaseBrowserClient(supabaseUrl, supabaseAnonKey, {
     auth: {
       persistSession: true,
       autoRefreshToken: true,
@@ -41,14 +41,6 @@ export function getSupabaseClient(): SupabaseClient {
   return client;
 }
 
-/**
- * Shared singleton factory for components and custom hooks.
- * Reuses the single browser client instance instead of calling createClient repeatedly.
- */
 export const createBrowserClient = (): SupabaseClient => getSupabaseClient();
 
-/**
- * Shared client export for direct usage: `import { supabase } from '@/lib/supabase/client';`
- */
 export const supabase: SupabaseClient = getSupabaseClient();
-

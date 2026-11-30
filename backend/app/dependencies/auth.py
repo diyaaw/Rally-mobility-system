@@ -16,7 +16,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import InvalidTokenError, decode_supabase_jwt, extract_profile_hints
+from app.core.security import InvalidTokenError, TokenExpiredError, decode_supabase_jwt, extract_profile_hints
 from app.models.profile import Profile
 from app.schemas.auth import AuthenticatedUser
 from app.services.profile_service import get_or_create_profile
@@ -27,18 +27,27 @@ bearer_scheme = HTTPBearer(auto_error=False)
 def get_current_user(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
 ) -> AuthenticatedUser:
-    if credentials is None:
+    if credentials is None or not credentials.credentials:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication required.",
+            headers={"WWW-Authenticate": "Bearer"},
         )
 
     try:
         claims = decode_supabase_jwt(credentials.credentials)
+    except TokenExpiredError as exc:
+        # RFC 6750 bearer error hint so frontend clients can trigger a token refresh
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token has expired.",
+            headers={"WWW-Authenticate": 'Bearer error="token_expired"'},
+        ) from exc
     except InvalidTokenError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=str(exc),
+            headers={"WWW-Authenticate": 'Bearer error="invalid_token"'},
         ) from exc
 
     full_name_hint, avatar_url_hint = extract_profile_hints(claims)

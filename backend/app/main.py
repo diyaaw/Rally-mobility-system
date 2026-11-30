@@ -4,11 +4,12 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.concurrency import run_in_threadpool
 
 from app.api.auth import router as auth_router
 from app.api.health import router as health_router
 from app.core.config import settings
-from app.core.database import close_database
+from app.core.database import check_database_connection, close_database
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import MaxBodySizeMiddleware, RequestIDMiddleware, SecurityHeadersMiddleware
@@ -26,6 +27,12 @@ async def lifespan(app: FastAPI):
     logger.info("%s starting up (environment=%s)", settings.PROJECT_NAME, settings.ENVIRONMENT)
     if not settings.DATABASE_URL:
         logger.warning("DATABASE_URL is not set - /health will report the database as not_configured.")
+    else:
+        db_ok = await run_in_threadpool(check_database_connection, 2.0)
+        if db_ok:
+            logger.info("Database startup ping (SELECT 1) succeeded.")
+        else:
+            logger.warning("Database startup ping (SELECT 1) failed - /health will report unreachable.")
     init_redis()
     if settings.REDIS_URL and not await ping_redis():
         logger.warning("Redis is configured but unreachable - live tracking (WebSockets) will be unavailable.")

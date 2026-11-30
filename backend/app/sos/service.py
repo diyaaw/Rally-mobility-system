@@ -111,6 +111,18 @@ async def trigger_sos(
     sos = await run_in_threadpool(_create_sos_sync, db, trip_id, group_id, user_id, data)
     metrics.increment("sos_triggered_total")
 
+    # Broadcast immediately over Redis Pub/Sub -> WebSockets before running
+    # DB notification fan-out or mirror writes so members receive the SOS in <500ms.
+    await _publish(
+        redis,
+        trip_id,
+        build_sos(
+            sos_id=sos.id, trip_id=trip_id, user_id=user_id, latitude=sos.latitude, longitude=sos.longitude,
+            accuracy=sos.accuracy, message=sos.message, status=sos.status.value,
+            triggered_at=sos.triggered_at.isoformat(),
+        ),
+    )
+
     # Every active group member is notified, including the trigger user
     # themselves (a confirmation that their SOS was recorded) — unlike
     # alerts, there's no "not worth telling the person it's about"
@@ -145,15 +157,6 @@ async def trigger_sos(
         except Exception:
             logger.exception("Failed to register active SOS state in Redis for sos_id=%s", sos.id)
 
-    await _publish(
-        redis,
-        trip_id,
-        build_sos(
-            sos_id=sos.id, trip_id=trip_id, user_id=user_id, latitude=sos.latitude, longitude=sos.longitude,
-            accuracy=sos.accuracy, message=sos.message, status=sos.status.value,
-            triggered_at=sos.triggered_at.isoformat(),
-        ),
-    )
     return sos
 
 

@@ -178,21 +178,26 @@ def build_location_update_event(
     updated_at: Optional[str] = None,
 ) -> Dict[str, Any]:
     ts = timestamp or recorded_at
+    lat = float(latitude)
+    lon = float(longitude)
+    acc = float(accuracy) if accuracy is not None else None
+    spd = float(speed) if speed is not None else None
+    hdg = float(heading) if heading is not None else None
     return {
         "type": "location_update",
         "data": {
             "user_id": str(user_id),
-            "latitude": latitude,
-            "longitude": longitude,
-            "accuracy": accuracy,
-            "speed": speed,
-            "heading": heading,
+            "latitude": lat,
+            "longitude": lon,
+            "accuracy": acc,
+            "speed": spd,
+            "heading": hdg,
             "recorded_at": recorded_at,
             "updated_at": updated_at if updated_at is not None else recorded_at,
         },
         "user_id": str(user_id),
-        "latitude": latitude,
-        "longitude": longitude,
+        "latitude": lat,
+        "longitude": lon,
         "timestamp": ts,
     }
 

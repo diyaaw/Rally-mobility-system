@@ -26,6 +26,7 @@ against JWT_SECRET.
 """
 
 import logging
+import re
 import ssl
 from typing import Optional
 
@@ -39,9 +40,96 @@ logger = logging.getLogger("rally.security")
 
 _ASYMMETRIC_ALGORITHMS = {"ES256", "RS256"}
 
+EMAIL_MAX_LENGTH = 254
+PASSWORD_MIN_LENGTH = 8
+PASSWORD_MAX_BYTES = 72
+
+# Strict RFC 5322-aligned regex supporting plus-addressing (e.g. user+rally@domain.com)
+# while rejecting consecutive dots and invalid domain labels.
+_STRICT_EMAIL_REGEX = re.compile(
+    r"^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*"
+    r"@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$"
+)
+
+_COMMON_WEAK_PASSWORDS = frozenset({
+    "password",
+    "password1",
+    "password123",
+    "password123!",
+    "p@ssword1",
+    "p@ssw0rd",
+    "12345678",
+    "123456789",
+    "1234567890",
+    "qwerty123",
+    "qwerty123!",
+    "admin123",
+    "admin123!",
+    "welcome1",
+    "welcome1!",
+    "letmein1!",
+    "rally123!",
+    "changeme1!",
+})
+
 
 class InvalidTokenError(Exception):
     pass
+
+
+class TokenExpiredError(InvalidTokenError):
+    """Raised specifically when a JWT's `exp` claim is in the past so callers
+    can emit `WWW-Authenticate: Bearer error="token_expired"`."""
+    pass
+
+
+def sanitize_and_validate_email(raw_email: str) -> str:
+    """Trims leading/trailing whitespace, normalizes to lowercase, and enforces
+    strict RFC 5322 format + 254-character limit."""
+    if not isinstance(raw_email, str):
+        raise ValueError("Email must be a string.")
+    email = raw_email.strip().lower()
+    if not email:
+        raise ValueError("Email is required.")
+    if len(email) > EMAIL_MAX_LENGTH:
+        raise ValueError(f"Email must be at most {EMAIL_MAX_LENGTH} characters.")
+    if ".." in email:
+        raise ValueError("Email cannot contain consecutive dots.")
+    local_part = email.split("@", 1)[0]
+    if len(local_part) > 64:
+        raise ValueError("Email local part must be at most 64 characters.")
+    if not _STRICT_EMAIL_REGEX.match(email):
+        raise ValueError("Please enter a valid email address.")
+    return email
+
+
+def validate_password_policy(password: str, email: Optional[str] = None) -> str:
+    """Validates password strength, UTF-8 byte bounds (<= 72 bytes to prevent
+    bcrypt DoS/truncation), complexity, whitespace, and weak-pattern rules."""
+    if not isinstance(password, str) or not password:
+        raise ValueError("Password is required.")
+    if password != password.strip():
+        raise ValueError("Password cannot start or end with spaces.")
+    if len(password) < PASSWORD_MIN_LENGTH:
+        raise ValueError(f"Password must be at least {PASSWORD_MIN_LENGTH} characters.")
+    if len(password.encode("utf-8")) > PASSWORD_MAX_BYTES:
+        raise ValueError(f"Password must be at most {PASSWORD_MAX_BYTES} bytes.")
+    if not any("A" <= ch <= "Z" for ch in password):
+        raise ValueError("Password must contain at least 1 uppercase letter.")
+    if not any("a" <= ch <= "z" for ch in password):
+        raise ValueError("Password must contain at least 1 lowercase letter.")
+    if not any("0" <= ch <= "9" for ch in password):
+        raise ValueError("Password must contain at least 1 number.")
+    # Allow arbitrary unicode/emojis/symbols; require at least 1 non-alphanumeric, non-space char
+    if not re.search(r"[^A-Za-z0-9\s]", password):
+        raise ValueError("Password must contain at least 1 special character.")
+    if password.lower() in _COMMON_WEAK_PASSWORDS:
+        raise ValueError("This password is too common. Please choose a stronger password.")
+    if email:
+        prefix = email.split("@", 1)[0].split("+", 1)[0].lower()
+        if len(prefix) >= 3 and prefix in password.lower():
+            raise ValueError("Password cannot contain your email username.")
+    return password
 
 
 _jwks_client: Optional[PyJWKClient] = None
@@ -113,6 +201,9 @@ def decode_supabase_jwt(token: str) -> dict:
             raise InvalidTokenError(f"Unsupported token signing algorithm: {alg!r}.")
     except InvalidTokenError:
         raise
+    except jwt.ExpiredSignatureError as exc:
+        logger.info("JWT verification failed: ExpiredSignatureError")
+        raise TokenExpiredError("Token has expired.") from exc
     except PyJWTError as exc:
         logger.info("JWT verification failed: %s", exc.__class__.__name__)
         raise InvalidTokenError("Invalid or expired token.") from exc

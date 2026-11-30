@@ -79,3 +79,7 @@ def require_trip_leader(pair: Tuple[Trip, GroupMember] = Depends(get_trip_member
             detail="Only the group leader can perform this action.",
         )
     return trip
+
+
+# Explicit RBAC alias for trip lifecycle mutations (start / end / cancel)
+verify_trip_leader = require_trip_creator_or_leader

@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
 import { supabase } from '@/lib/supabase/client';
+import { sanitizeEmail } from '@/lib/validation';
 import { settingsService } from '@/lib/mock/settingsService';
 import { rallyGroupService } from '@/lib/realtime/RallyGroupService';
 
@@ -64,7 +65,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const signInWithPassword = useCallback(async (email: string, password: string) => {
+  const signInWithPassword = useCallback(async (rawEmail: string, password: string) => {
+    const email = sanitizeEmail(rawEmail);
     const { data, error } = await supabase.auth.signInWithPassword({ email, password });
     // Update context state directly from the response rather than waiting
     // on onAuthStateChange above — supabase-js dispatches that listener via
@@ -76,11 +78,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!error) {
       setSession(data.session);
       settingsService.syncWithBackend().catch(() => {});
+      return { error: null };
     }
-    return { error: error?.message ?? null };
+    // Anti-enumeration: never expose whether the account exists or is unconfirmed
+    const msg = (error.message ?? '').toLowerCase();
+    if (msg.includes('rate limit') || msg.includes('too many')) {
+      return { error: 'Too many login attempts. Please wait a moment and try again.' };
+    }
+    if (msg.includes('network') || msg.includes('fetch') || msg.includes('failed to fetch')) {
+      return { error: 'Could not reach the server. Check your connection and try again.' };
+    }
+    return { error: 'Invalid email or password.' };
   }, []);
 
-  const signUpWithPassword = useCallback(async (email: string, password: string, fullName?: string): Promise<SignUpOutcome> => {
+  const signUpWithPassword = useCallback(async (rawEmail: string, password: string, fullName?: string): Promise<SignUpOutcome> => {
+    const email = sanitizeEmail(rawEmail);
     const { data, error } = await supabase.auth.signUp({
       email,
       password,
@@ -88,15 +100,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
 
     if (error) {
-      // Supabase GoTrue returns specific codes for duplicate emails when
-      // email-confirm is OFF. Normalise to a 'duplicate' outcome so the UI
-      // can show a targeted message instead of leaking the raw error string.
+      // Supabase GoTrue returns HTTP 422 for BOTH duplicate emails AND validation
+      // rejections (e.g., invalid email format like "123@123", weak password).
+      // Only treat as 'duplicate' when the message or error code explicitly
+      // indicates an already-registered user.
       const msg = error.message ?? '';
+      const lower = msg.toLowerCase();
+      const errCode = (error as { code?: string }).code ?? '';
       const isDuplicate =
-        error.status === 422 ||
-        msg.toLowerCase().includes('already registered') ||
-        msg.toLowerCase().includes('already been registered') ||
-        msg.toLowerCase().includes('user already exists');
+        errCode === 'user_already_exists' ||
+        lower.includes('already registered') ||
+        lower.includes('already been registered') ||
+        lower.includes('user already exists') ||
+        (error.status === 422 && lower.includes('already'));
       return isDuplicate
         ? { status: 'duplicate', error: msg }
         : { status: 'error', error: msg };
