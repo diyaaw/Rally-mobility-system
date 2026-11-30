@@ -7,8 +7,17 @@ import {
   ArrowLeft, Loader2, Route, Clock, Users, BellRing,
   Navigation2, UsersRound, Octagon, Siren, CheckCircle2,
 } from 'lucide-react';
-import RouteReplayMap from '@/components/map/RouteReplayMap';
+import dynamic from 'next/dynamic';
 import RiskRing from '@/components/dashboard/RiskRing';
+
+const RouteReplayMap = dynamic(() => import('@/components/map/RouteReplayMap'), {
+  ssr: false,
+  loading: () => (
+    <div className="w-full h-full min-h-[360px] flex items-center justify-center bg-zinc-900 text-zinc-400 rounded-2xl">
+      Loading route replay map...
+    </div>
+  ),
+});
 import * as tripsApi from '@/lib/api/trips';
 import * as analyticsApi from '@/lib/api/analytics';
 import * as routesApi from '@/lib/api/routes';

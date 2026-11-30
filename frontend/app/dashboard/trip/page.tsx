@@ -4,9 +4,18 @@ import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { MapPin, Navigation, Navigation2, Clock, Route as RouteIcon, AlertTriangle, ShieldCheck, Flag, Loader2, Users, Siren } from 'lucide-react';
 import RequireGroup from '@/components/dashboard/RequireGroup';
+import dynamic from 'next/dynamic';
 import Topbar from '@/components/dashboard/Topbar';
-import LiveMap from '@/components/map/LiveMap';
 import ConfirmModal from '@/components/dashboard/ConfirmModal';
+
+const LiveMap = dynamic(() => import('@/components/map/LiveMap'), {
+  ssr: false,
+  loading: () => (
+    <div className="w-full h-full min-h-[360px] flex items-center justify-center bg-zinc-900 text-zinc-400 rounded-2xl">
+      Loading live map...
+    </div>
+  ),
+});
 import SOSModal from '@/components/dashboard/SOSModal';
 import SOSBanner from '@/components/dashboard/SOSBanner';
 import GroupHealthCard from '@/components/dashboard/GroupHealthCard';

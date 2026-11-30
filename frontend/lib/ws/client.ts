@@ -17,7 +17,9 @@ import type { ClientLocationUpdateMessage, ClientMessage, ConnectionStatus, Serv
 
 const BASE_BACKOFF_MS = 1000;
 const MAX_BACKOFF_MS = 16000;
-const HEARTBEAT_INTERVAL_MS = 25000;
+const HEARTBEAT_INTERVAL_MS = 20000;
+const PONG_TIMEOUT_MS = 10000;
+const ZOMBIE_TIMEOUT_MS = 30000;
 
 type Listener = (message: ServerMessage) => void;
 type StatusListener = (status: ConnectionStatus) => void;
@@ -35,6 +37,8 @@ export class TripSocket {
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private pongTimer: ReturnType<typeof setTimeout> | null = null;
+  private zombieTimer: ReturnType<typeof setTimeout> | null = null;
   private intentionallyClosed = false;
 
   constructor(scopeId: string, getToken: () => Promise<string | null>, scope: SocketScope = 'trip') {
@@ -105,9 +109,13 @@ export class TripSocket {
       this.reconnectAttempt = 0;
       this.setStatus('CONNECTED');
       this.startHeartbeat();
+      this.resetZombieTimer();
     };
 
     ws.onmessage = (event) => {
+      // Any server frame (LOCATION_UPDATE, PONG, trip_state) confirms the socket is alive
+      this.clearPongTimer();
+      this.resetZombieTimer();
       let message: ServerMessage;
       try {
         message = JSON.parse(event.data);
@@ -122,6 +130,14 @@ export class TripSocket {
 
     ws.onerror = () => {
       this.setStatus('ERROR');
+      // Ensure half-open/errored sockets close cleanly to trigger reconnect
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+        try {
+          ws.close(4002, 'socket error');
+        } catch {
+          // ignore
+        }
+      }
     };
 
     ws.onclose = () => {
@@ -145,10 +161,47 @@ export class TripSocket {
 
   private startHeartbeat(): void {
     this.stopHeartbeat();
-    this.heartbeatTimer = setInterval(() => this.send({ type: 'heartbeat' }), HEARTBEAT_INTERVAL_MS);
+    this.heartbeatTimer = setInterval(() => {
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      this.send({ type: 'PING' });
+      this.clearPongTimer();
+      // If no PONG arrives within 10s, force-close to trigger exponential-backoff reconnect
+      this.pongTimer = setTimeout(() => {
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          this.ws.close(4000, 'pong timeout');
+        }
+      }, PONG_TIMEOUT_MS);
+    }, HEARTBEAT_INTERVAL_MS);
+  }
+
+  private clearPongTimer(): void {
+    if (this.pongTimer) {
+      clearTimeout(this.pongTimer);
+      this.pongTimer = null;
+    }
+  }
+
+  private resetZombieTimer(): void {
+    this.clearZombieTimer();
+    if (this.intentionallyClosed) return;
+    this.zombieTimer = setTimeout(() => {
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        console.warn('[TripSocket] No server activity for 30s (zombie socket) — reconnecting...');
+        this.ws.close(4001, 'zombie timeout');
+      }
+    }, ZOMBIE_TIMEOUT_MS);
+  }
+
+  private clearZombieTimer(): void {
+    if (this.zombieTimer) {
+      clearTimeout(this.zombieTimer);
+      this.zombieTimer = null;
+    }
   }
 
   private stopHeartbeat(): void {
+    this.clearPongTimer();
+    this.clearZombieTimer();
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;

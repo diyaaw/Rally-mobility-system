@@ -72,9 +72,22 @@ export default function OsmLiveMap({
   const tilesLayerRef = useRef<any>(null);
   const markersLayerRef = useRef<any>(null);
   const memberMarkersLayerRef = useRef<any>(null);
+  const memberTrailsLayerRef = useRef<any>(null);
   const memberMarkersRef = useRef<Map<string, any>>(new Map());
   const memberCirclesRef = useRef<Map<string, any>>(new Map());
+  const memberTrailPolylinesRef = useRef<Map<string, any>>(new Map());
+  const memberTrailsRef = useRef<Map<string, [number, number][]>>(new Map());
+  const memberAnimRef = useRef<
+    Map<string, { currentLat: number; currentLng: number; targetLat: number; targetLng: number }>
+  >(new Map());
   const polylinesLayerRef = useRef<any>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  // Refresh staleness clock every 5s so >45s outdated members show the badge promptly
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 5000);
+    return () => clearInterval(timer);
+  }, []);
 
   const isLight = resolvedTheme === 'light';
 
@@ -127,12 +140,14 @@ export default function OsmLiveMap({
               const lng = Number(m.longitude);
               if (Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0)) {
                 const rawSpd = m.speed_m_s ?? m.speed;
+                const rawHdg = m.heading_deg ?? m.heading;
+                const tsMs = m.updated_at || m.recorded_at ? Date.parse(m.updated_at || m.recorded_at) : NaN;
                 next.set(m.user_id, {
                   lat,
                   lng,
                   speedKmh: rawSpd != null && Number.isFinite(Number(rawSpd)) ? Math.round(Number(rawSpd) * 3.6) : undefined,
-                  headingDeg: m.heading != null && Number.isFinite(Number(m.heading)) ? Number(m.heading) : undefined,
-                  updatedAt: Date.now(),
+                  headingDeg: rawHdg != null && Number.isFinite(Number(rawHdg)) ? Number(rawHdg) : undefined,
+                  updatedAt: Number.isFinite(tsMs) ? tsMs : Date.now(),
                 });
               }
             }
@@ -160,7 +175,9 @@ export default function OsmLiveMap({
 
           const rawSpd = payload.speed_m_s ?? payload.speed;
           const rawSpeed = rawSpd != null ? Number(rawSpd) : undefined;
-          const rawHeading = payload.heading != null ? Number(payload.heading) : undefined;
+          const rawHdg = payload.heading_deg ?? payload.heading;
+          const rawHeading = rawHdg != null ? Number(rawHdg) : undefined;
+          const tsMs = payload.updated_at || payload.recorded_at ? Date.parse(payload.updated_at || payload.recorded_at) : NaN;
 
           setLivePositions((prev) => {
             const next = new Map(prev);
@@ -169,7 +186,7 @@ export default function OsmLiveMap({
               lng,
               speedKmh: rawSpeed != null && Number.isFinite(rawSpeed) ? Math.round(rawSpeed * 3.6) : undefined,
               headingDeg: rawHeading != null && Number.isFinite(rawHeading) ? rawHeading : undefined,
-              updatedAt: Date.now(),
+              updatedAt: Number.isFinite(tsMs) ? tsMs : Date.now(),
             });
             return next;
           });
@@ -355,25 +372,32 @@ export default function OsmLiveMap({
     // Layer groups
     const tilesLayer = L.layerGroup().addTo(map);
     const polylinesLayer = L.layerGroup().addTo(map);
+    const memberTrailsLayer = L.layerGroup().addTo(map);
     const markersLayer = L.layerGroup().addTo(map);
     const memberMarkersLayer = L.layerGroup().addTo(map);
 
     tilesLayerRef.current = tilesLayer;
     polylinesLayerRef.current = polylinesLayer;
+    memberTrailsLayerRef.current = memberTrailsLayer;
     markersLayerRef.current = markersLayer;
     memberMarkersLayerRef.current = memberMarkersLayer;
     mapInstanceRef.current = map;
 
     const currentMemberMarkers = memberMarkersRef.current;
     const currentMemberCircles = memberCirclesRef.current;
+    const currentTrailPolylines = memberTrailPolylinesRef.current;
+    const currentTrails = memberTrailsRef.current;
 
     return () => {
       currentMemberMarkers.clear();
       currentMemberCircles.clear();
+      currentTrailPolylines.clear();
+      currentTrails.clear();
       map.remove();
       mapInstanceRef.current = null;
       tilesLayerRef.current = null;
       polylinesLayerRef.current = null;
+      memberTrailsLayerRef.current = null;
       markersLayerRef.current = null;
       memberMarkersLayerRef.current = null;
     };
@@ -589,11 +613,12 @@ export default function OsmLiveMap({
     }
 
     const activeIds = new Set(membersToRender.map((m: any) => String(m.id)));
-    // Remove markers for members no longer present
+    // Remove markers and animation state for members no longer present
     for (const [id, marker] of memberMarkersRef.current.entries()) {
       if (!activeIds.has(id)) {
         memberLayer.removeLayer(marker);
         memberMarkersRef.current.delete(id);
+        memberAnimRef.current.delete(id);
       }
     }
     for (const [id, circle] of memberCirclesRef.current.entries()) {
@@ -609,23 +634,59 @@ export default function OsmLiveMap({
       const lng = Number(m.lng);
       if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) return;
 
+      const liveMeta = livePositions.get(memberId);
+      const isOutdated = liveMeta ? nowMs - liveMeta.updatedAt > 30_000 : false;
       const isMemberOffline = !m.online || m.status === 'offline';
-      const isMemberStale = m.status === 'stale';
+      const isMemberStale = m.status === 'stale' || isOutdated;
       const style = STATUS_STYLE[m.status as keyof typeof STATUS_STYLE] || STATUS_STYLE.safe;
       const initial = (m.name || 'M').charAt(0).toUpperCase();
       const displayName = m.isCurrentUser ? 'YOU' : (m.name || 'Member').split(' ')[0];
+      const headingDeg = typeof m.headingDeg === 'number' && Number.isFinite(m.headingDeg) ? m.headingDeg : null;
+      const markerOpacity = isOutdated && !isMemberOffline ? 'opacity:0.45;' : '';
+      const badgeSuffix = isOutdated && !isMemberOffline ? ' · Location Outdated' : '';
+
+      // Record travelled path trail (separate from planned OSRM route polyline)
+      const trailLayer = memberTrailsLayerRef.current;
+      if (trailLayer) {
+        const pts = memberTrailsRef.current.get(memberId) ?? [];
+        const lastPt = pts[pts.length - 1];
+        if (!lastPt || Math.abs(lastPt[0] - lat) > 1e-5 || Math.abs(lastPt[1] - lng) > 1e-5) {
+          pts.push([lat, lng]);
+          if (pts.length > 100) pts.shift();
+          memberTrailsRef.current.set(memberId, pts);
+        }
+        if (pts.length >= 2) {
+          const existingTrail = memberTrailPolylinesRef.current.get(memberId);
+          if (existingTrail) {
+            existingTrail.setLatLngs(pts);
+          } else {
+            const trailLine = L.polyline(pts, {
+              color: m.isCurrentUser ? '#00C2FF' : style.hex,
+              weight: 2.5,
+              opacity: 0.45,
+              dashArray: '4, 6',
+            }).addTo(trailLayer);
+            memberTrailPolylinesRef.current.set(memberId, trailLine);
+          }
+        }
+      }
 
       const memberIcon = L.divIcon({
         className: 'rally-member-marker',
         html: `
-          <div style="position:relative;width:42px;height:42px;display:flex;align-items:center;justify-content:center;">
+          <div style="position:relative;width:44px;height:44px;display:flex;align-items:center;justify-content:center;${markerOpacity}">
+            ${headingDeg !== null && !isMemberOffline ? `
+              <div style="position:absolute;inset:0;transform:rotate(${headingDeg}deg);transition:transform 0.35s ease-out;pointer-events:none;display:flex;justify-content:center;">
+                <div style="width:0;height:0;border-left:5px solid transparent;border-right:5px solid transparent;border-bottom:8px solid ${style.hex};margin-top:-2px;"></div>
+              </div>
+            ` : ''}
             ${!isMemberOffline ? `
               <div style="position:absolute;width:100%;height:100%;border-radius:50%;background:${style.hex};opacity:0.35;animation:pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;"></div>
               <div style="width:28px;height:28px;border-radius:50%;background:${isLight ? '#FFFFFF' : '#0A0A0A'};border:2px solid ${style.hex};color:${isLight ? '#0F172A' : '#ffffff'};font-size:11px;font-weight:800;display:flex;align-items:center;justify-content:center;box-shadow:0 0 12px ${style.hex};">
                 ${initial}
               </div>
-              <div style="position:absolute;bottom:-14px;left:50%;transform:translateX(-50%);font-size:9px;font-weight:800;color:${style.hex};background:${isLight ? '#FFFFFF' : '#0F172A'};padding:1px 4px;border-radius:3px;border:1px solid ${style.hex};letter-spacing:0.02em;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,0.2);">
-                ${displayName}
+              <div style="position:absolute;bottom:-14px;left:50%;transform:translateX(-50%);font-size:9px;font-weight:800;color:${isOutdated ? '#F59E0B' : style.hex};background:${isLight ? '#FFFFFF' : '#0F172A'};padding:1px 4px;border-radius:3px;border:1px solid ${isOutdated ? '#F59E0B' : style.hex};letter-spacing:0.02em;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,0.2);">
+                ${displayName}${badgeSuffix}
               </div>
             ` : `
               <div style="width:28px;height:28px;border-radius:50%;background:${isLight ? '#E2E8F0' : '#1E293B'};border:2px dashed #94A3B8;color:#94A3B8;font-size:11px;font-weight:800;display:flex;align-items:center;justify-content:center;opacity:0.85;">
@@ -637,8 +698,8 @@ export default function OsmLiveMap({
             `}
           </div>
         `,
-        iconSize: [42, 42],
-        iconAnchor: [21, 21],
+        iconSize: [44, 44],
+        iconAnchor: [22, 22],
       });
 
       const popupHtml = `
@@ -647,8 +708,8 @@ export default function OsmLiveMap({
             <span>${m.name}</span>
             ${m.isCurrentUser ? '<span style="color:#00C2FF;font-size:10px;">(You)</span>' : ''}
           </div>
-          <div style="font-size:11px;color:${isMemberOffline ? '#94A3B8' : style.hex};margin-top:2px;">
-            ${isMemberOffline ? `⚠️ OFFLINE · Last seen: ${m.lastSeen || 'Recently'}` : (isMemberStale ? `⏳ STALE · Last seen: ${m.lastSeen || 'Recently'}` : `● ${style.label} · ${m.speedKmh ?? 0} km/h`)}
+          <div style="font-size:11px;color:${isMemberOffline ? '#94A3B8' : isOutdated ? '#F59E0B' : style.hex};margin-top:2px;">
+            ${isMemberOffline ? `⚠️ OFFLINE · Last seen: ${m.lastSeen || 'Recently'}` : (isOutdated ? `⏳ Location Outdated / Reconnecting` : (isMemberStale ? `⏳ STALE · Last seen: ${m.lastSeen || 'Recently'}` : `● ${style.label} · ${m.speedKmh ?? 0} km/h`))}
           </div>
           ${m.distanceFromGroupM ? `<div style="font-size:10px;color:${popupSub};margin-top:2px;">${m.distanceFromGroupM}m from group</div>` : ''}
         </div>
@@ -657,9 +718,7 @@ export default function OsmLiveMap({
       // Pulse circle for current user if online
       if (m.isCurrentUser && !isMemberOffline) {
         const existingCircle = memberCirclesRef.current.get(memberId);
-        if (existingCircle) {
-          existingCircle.setLatLng([lat, lng]);
-        } else {
+        if (!existingCircle) {
           const circle = L.circle([lat, lng], {
             radius: 35,
             color: '#00C2FF',
@@ -678,18 +737,66 @@ export default function OsmLiveMap({
       }
 
       const existingMarker = memberMarkersRef.current.get(memberId);
+      const anim = memberAnimRef.current.get(memberId);
       if (existingMarker) {
-        // Smoothly update position without recreating the DOM marker
-        existingMarker.setLatLng([lat, lng]);
+        // Set LERP target instead of teleporting; animation loop moves marker smoothly
+        if (anim) {
+          anim.targetLat = lat;
+          anim.targetLng = lng;
+        } else {
+          memberAnimRef.current.set(memberId, {
+            currentLat: lat,
+            currentLng: lng,
+            targetLat: lat,
+            targetLng: lng,
+          });
+          existingMarker.setLatLng([lat, lng]);
+        }
         existingMarker.setIcon(memberIcon);
         existingMarker.setPopupContent(popupHtml);
       } else {
+        memberAnimRef.current.set(memberId, {
+          currentLat: lat,
+          currentLng: lng,
+          targetLat: lat,
+          targetLng: lng,
+        });
         const marker = L.marker([lat, lng], { icon: memberIcon }).addTo(memberLayer);
         marker.bindPopup(popupHtml);
         memberMarkersRef.current.set(memberId, marker);
       }
     });
-  }, [L, effectiveMembers, group?.members, group?.meetupLat, group?.meetupLng, group?.meetupName, deviceLoc, hasDestination, destLat, destLng, destName, showStart, effectiveRouteAlts, alerts, isLight, waypoints, group?.waypoints]);
+  }, [L, effectiveMembers, group?.members, group?.meetupLat, group?.meetupLng, group?.meetupName, deviceLoc, hasDestination, destLat, destLng, destName, showStart, effectiveRouteAlts, alerts, isLight, waypoints, group?.waypoints, livePositions, nowMs]);
+
+  // ── requestAnimationFrame LERP Marker Interpolation ──────────────────────
+  useEffect(() => {
+    if (!L || typeof window === 'undefined') return;
+    let rafId = 0;
+    const LERP_FRACTION = 0.18;
+
+    const tick = () => {
+      for (const [id, anim] of memberAnimRef.current.entries()) {
+        const dLat = anim.targetLat - anim.currentLat;
+        const dLng = anim.targetLng - anim.currentLng;
+        if (Math.abs(dLat) > 1e-6 || Math.abs(dLng) > 1e-6) {
+          anim.currentLat = anim.currentLat + dLat * LERP_FRACTION;
+          anim.currentLng = anim.currentLng + dLng * LERP_FRACTION;
+          const marker = memberMarkersRef.current.get(id);
+          if (marker) {
+            marker.setLatLng([anim.currentLat, anim.currentLng]);
+          }
+          const circle = memberCirclesRef.current.get(id);
+          if (circle) {
+            circle.setLatLng([anim.currentLat, anim.currentLng]);
+          }
+        }
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [L]);
 
   // ── Auto-fit group on initial load ────────────────────────────────────────
   const initialFitDoneRef = useRef(false);
@@ -766,9 +873,6 @@ export default function OsmLiveMap({
         <div className="absolute top-3 left-3 z-[1000] flex items-center gap-2 bg-card/90 backdrop-blur-md px-3 py-1.5 rounded-full border border-border text-xs shadow-md transition-all text-foreground">
           <div className="w-2 h-2 rounded-full bg-sky-400 animate-pulse" />
           <span className="font-semibold text-foreground">OpenStreetMap Live</span>
-          <span className="text-[10px] text-muted-foreground hidden sm:inline">
-            (Add Google Maps API key in .env.local for Google Satellite)
-          </span>
           <button
             type="button"
             onClick={() => setShowInfoBanner(false)}

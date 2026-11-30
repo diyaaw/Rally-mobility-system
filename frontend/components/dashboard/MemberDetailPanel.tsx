@@ -6,14 +6,25 @@ import type { Member } from '@/lib/mock/types';
 import { STATUS_STYLE } from './status';
 
 export default function MemberDetailPanel({ member, onClose }: { member: Member; onClose: () => void }) {
-  const style = STATUS_STYLE[member.status];
+  const style = STATUS_STYLE[member?.status] ?? STATUS_STYLE.safe;
+  const displayName = member?.name || 'Rally Member';
+  const initial = displayName.charAt(0).toUpperCase();
+  const hasCoords =
+    typeof member?.lat === 'number' &&
+    typeof member?.lng === 'number' &&
+    Number.isFinite(member.lat) &&
+    Number.isFinite(member.lng);
+  const coordText = hasCoords ? `${member.lat.toFixed(4)}, ${member.lng.toFixed(4)}` : 'Location pending';
+  const speedKmh = typeof member?.speedKmh === 'number' ? member.speedKmh : 0;
+  const headingDeg = typeof member?.headingDeg === 'number' ? member.headingDeg : 0;
+  const distanceM = typeof member?.distanceFromGroupM === 'number' ? member.distanceFromGroupM : 0;
 
   const rows = [
-    { icon: MapPin, label: 'Current location', value: `${member.lat.toFixed(4)}, ${member.lng.toFixed(4)}` },
-    { icon: Gauge, label: 'Speed', value: `${member.speedKmh} km/h` },
-    { icon: Navigation2, label: 'Heading', value: `${member.headingDeg}°` },
-    { icon: Compass, label: 'Distance from group', value: member.distanceFromGroupM === 0 ? 'At group center' : `${member.distanceFromGroupM}m` },
-    { icon: Clock, label: 'Last seen', value: member.lastSeen },
+    { icon: MapPin, label: 'Current location', value: coordText },
+    { icon: Gauge, label: 'Speed', value: `${speedKmh} km/h` },
+    { icon: Navigation2, label: 'Heading', value: `${headingDeg}°` },
+    { icon: Compass, label: 'Distance from group', value: distanceM === 0 ? 'At group center' : `${distanceM}m` },
+    { icon: Clock, label: 'Last seen', value: member?.lastSeen ?? 'Recently' },
     { icon: ShieldCheck, label: 'Safety state', value: style.label },
   ];
 
@@ -28,11 +39,11 @@ export default function MemberDetailPanel({ member, onClose }: { member: Member;
 
         <div className="flex items-center gap-3 mb-6">
           <div className="w-14 h-14 rounded-full bg-rally-blue/15 border border-rally-blue/30 text-rally-blue font-bold flex items-center justify-center text-lg">
-            {member.name.charAt(0)}
+            {initial}
           </div>
           <div>
-            <h2 className="text-lg font-semibold text-foreground">{member.name}</h2>
-            {member.role === 'Leader' && (
+            <h2 className="text-lg font-semibold text-foreground">{displayName}</h2>
+            {member?.role === 'Leader' && (
               <p className="text-xs font-medium text-rally-blue mt-0.5">Rally Creator / Leader</p>
             )}
           </div>

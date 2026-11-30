@@ -5,7 +5,11 @@ import type { Member } from '@/lib/mock/types';
 import { STATUS_STYLE } from './status';
 
 export default function MemberCard({ member, onClick }: { member: Member; onClick: () => void }) {
-  const style = STATUS_STYLE[member.status];
+  const style = STATUS_STYLE[member?.status] ?? STATUS_STYLE.safe;
+  const displayName = member?.name || 'Rally Member';
+  const initial = displayName.charAt(0).toUpperCase();
+  const distanceM = typeof member?.distanceFromGroupM === 'number' ? member.distanceFromGroupM : 0;
+  const speedKmh = typeof member?.speedKmh === 'number' ? member.speedKmh : 0;
 
   return (
     <button
@@ -16,16 +20,16 @@ export default function MemberCard({ member, onClick }: { member: Member; onClic
         <div className="flex items-center gap-3 min-w-0">
           <div className="relative shrink-0">
             <div className="w-11 h-11 rounded-full bg-rally-blue/15 border border-rally-blue/30 text-rally-blue font-bold flex items-center justify-center text-sm">
-              {member.name.charAt(0)}
+              {initial}
             </div>
             <span
               className={`absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full border-2 border-card ${
-                member.online ? 'bg-emerald-400' : 'bg-slate-500'
+                member?.online ? 'bg-emerald-400' : 'bg-slate-500'
               }`}
             />
           </div>
           <div className="min-w-0">
-            <p className="text-sm font-semibold text-foreground truncate">{member.name}</p>
+            <p className="text-sm font-semibold text-foreground truncate">{displayName}</p>
           </div>
         </div>
         <span className={`text-[11px] font-semibold px-2 py-1 rounded-full border ${style.bg} ${style.border} ${style.text} shrink-0`}>
@@ -34,22 +38,22 @@ export default function MemberCard({ member, onClick }: { member: Member; onClic
       </div>
 
       <div className="flex items-center justify-between text-xs text-muted-foreground pt-3 border-t border-border">
-        {member.online ? (
+        {member?.online ? (
           <>
             <span className="flex items-center gap-1.5">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" /> Online
             </span>
             <span className="flex items-center gap-1">
-              <Gauge className="w-3.5 h-3.5" /> {member.locationSharing ? `${member.speedKmh} km/h` : 'Location Inactive'}
+              <Gauge className="w-3.5 h-3.5" /> {member?.locationSharing ? `${speedKmh} km/h` : 'Location Inactive'}
             </span>
-            <span>{member.distanceFromGroupM === 0 ? 'Group center' : `${member.distanceFromGroupM}m behind`}</span>
+            <span>{distanceM === 0 ? 'Group center' : `${distanceM}m behind`}</span>
           </>
         ) : (
           <>
             <span className="flex items-center gap-1.5">
               <span className="w-1.5 h-1.5 rounded-full bg-slate-500" /> Offline
             </span>
-            <span>Last seen {member.lastSeen}</span>
+            <span>Last seen {member?.lastSeen ?? 'Recently'}</span>
             <span>Connectivity issue</span>
           </>
         )}

@@ -26,6 +26,7 @@ almost no diagnostic value — accepting first lets the client actually see
 for building a decent UI around this.
 """
 
+import asyncio
 import logging
 import uuid
 
@@ -35,7 +36,7 @@ from app.core import metrics
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.redis import get_redis
-from app.services import presence_service
+from app.services import live_state_service, presence_service
 from app.websocket.auth import WebSocketAuthError, authenticate_token, authorize_connection, authorize_group_connection
 from app.websocket.handlers import (
     RateLimiter,
@@ -128,6 +129,7 @@ async def trip_websocket(websocket: WebSocket, trip_id: uuid.UUID) -> None:
 
         try:
             await presence_service.mark_online(redis, ctx.trip_id, ctx.user_id)
+            await live_state_service.add_active_user(redis, ctx.trip_id, ctx.user_id)
             if is_first_connection:
                 await publish_event(
                     redis, trip_id_str, build_presence_update(ctx.user_id, PresenceStatus.ONLINE)
@@ -157,7 +159,14 @@ async def trip_websocket(websocket: WebSocket, trip_id: uuid.UUID) -> None:
         consecutive_rate_limited = 0
 
         while True:
-            raw = await websocket.receive_text()
+            try:
+                raw = await asyncio.wait_for(
+                    websocket.receive_text(),
+                    timeout=float(settings.PRESENCE_TTL_SECONDS),
+                )
+            except asyncio.TimeoutError:
+                logger.info("WebSocket heartbeat timeout (%ds) for trip %s user %s", settings.PRESENCE_TTL_SECONDS, trip_id_str, user_id_str)
+                break
             response = await handle_client_message(
                 raw=raw,
                 db=None,

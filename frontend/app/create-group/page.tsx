@@ -6,9 +6,18 @@ import Link from 'next/link';
 import { Minus, Plus, Copy, Check, ArrowRight, Users } from 'lucide-react';
 import { buildPreviewGroup } from '@/lib/mock/groupService';
 import { rallyGroupService } from '@/lib/realtime/RallyGroupService';
+import dynamic from 'next/dynamic';
 import { searchDestination } from '@/lib/services/geocoding';
-import LiveMap from '@/components/map/LiveMap';
 import RequireAuth from '@/components/dashboard/RequireAuth';
+
+const LiveMap = dynamic(() => import('@/components/map/LiveMap'), {
+  ssr: false,
+  loading: () => (
+    <div className="w-full h-full min-h-[360px] flex items-center justify-center bg-zinc-900 text-zinc-400 rounded-2xl">
+      Loading live map...
+    </div>
+  ),
+});
 
 const DESTINATIONS = ['Solang Valley', 'Rohtang Pass', 'Kasol', 'Manali', 'Leh Ladakh', 'Spiti Valley'];
 

@@ -20,7 +20,7 @@ export interface ClientLocationUpdateMessage {
 }
 
 export interface ClientHeartbeatMessage {
-  type: 'heartbeat';
+  type: 'heartbeat' | 'PING';
 }
 
 export type ClientMessage = ClientLocationUpdateMessage | ClientHeartbeatMessage;

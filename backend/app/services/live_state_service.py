@@ -182,16 +182,20 @@ def _serialize_location(
     updated_at: str,
 ) -> str:
     spd = float(speed) if speed is not None else None
+    acc = float(accuracy) if accuracy is not None else None
+    hdg = float(heading) if heading is not None else None
     return json.dumps(
         {
             "user_id": str(user_id),
             "trip_id": str(trip_id),
             "latitude": float(latitude),
             "longitude": float(longitude),
-            "accuracy": float(accuracy) if accuracy is not None else None,
+            "accuracy": acc,
+            "accuracy_m": acc,
             "speed": spd,
             "speed_m_s": spd,
-            "heading": float(heading) if heading is not None else None,
+            "heading": hdg,
+            "heading_deg": hdg,
             "recorded_at": recorded_at,
             "updated_at": updated_at,
         }
@@ -220,6 +224,29 @@ def _normalize_location_dict(data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return data
 
 
+def _parse_iso_dt(value: Optional[str]) -> Optional[Any]:
+    if not value:
+        return None
+    try:
+        from datetime import datetime, timezone
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+async def add_active_user(redis: Optional[Redis], trip_id: uuid.UUID, user_id: uuid.UUID) -> None:
+    """Adds user to the trip's active Redis set (`trip:{trip_id}:users`)."""
+    if redis is None or not hasattr(redis, "sadd"):
+        return
+    try:
+        await redis.sadd(trip_users_key(trip_id), str(user_id))
+    except Exception as exc:
+        logger.debug("Failed to add user %s to trip %s active set: %s", user_id, trip_id, exc)
+
+
 async def set_live_location(
     redis: Optional[Redis],
     trip_id: uuid.UUID,
@@ -233,12 +260,13 @@ async def set_live_location(
     recorded_at: str,
     updated_at: str,
     ttl_seconds: Optional[int] = None,
-) -> None:
+) -> bool:
     """Overwrites the user's current location and (re)sets its TTL — every
     update refreshes the clock, so an actively-tracking user never goes
-    stale mid-trip. Also adds the user to the trip's live-users set."""
+    stale mid-trip. Rejects out-of-order stale timestamps. Also adds the
+    user to the trip's live-users set."""
     if redis is None:
-        return
+        return True
     ttl = ttl_seconds if ttl_seconds is not None else settings.LIVE_LOCATION_TTL_SECONDS
     payload = _serialize_location(
         user_id, trip_id, latitude, longitude, accuracy, speed, heading, recorded_at, updated_at
@@ -248,18 +276,21 @@ async def set_live_location(
         if existing_raw is not None:
             try:
                 existing = json.loads(existing_raw)
-                existing_ts = existing.get("recorded_at")
-                if existing_ts and recorded_at and existing_ts > recorded_at:
-                    # Ignore stale update that is older than the currently stored live location
-                    return
+                existing_dt = _parse_iso_dt(existing.get("recorded_at"))
+                incoming_dt = _parse_iso_dt(recorded_at)
+                if existing_dt is not None and incoming_dt is not None and incoming_dt < existing_dt:
+                    # Ignore stale out-of-order coordinate replacement
+                    return False
             except Exception:
                 pass
         async with redis.pipeline(transaction=True) as pipe:
             pipe.set(live_location_key(trip_id, user_id), payload, ex=ttl)
             pipe.sadd(trip_users_key(trip_id), str(user_id))
             await pipe.execute()
+        return True
     except (RedisTimeoutError, RedisConnectionError, Exception) as exc:
         logger.warning("Redis set_live_location failed for trip %s, user %s: %s", trip_id, user_id, exc)
+        return True
 
 
 async def get_live_location(
@@ -334,6 +365,57 @@ async def get_active_user_ids(
             logger.warning("Redis get_active_user_ids (smembers) failed for trip %s: %s", trip_id, exc)
 
     return _fetch_active_user_ids_from_db(trip_id, db=db)
+
+
+async def get_trip_live_snapshot(
+    redis: Optional[Redis],
+    trip_id: uuid.UUID,
+    user_ids: List[uuid.UUID],
+    db: Optional[Session] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Hydrates initial dashboard/map state directly from Redis hot state:
+    1. Merges requested group member IDs with `trip:{trip_id}:users`.
+    2. Reads `live_location:{trip_id}:{uid}` (with DB fallback).
+    3. Checks `presence:{trip_id}:{uid}` (via presence_service.get_online_status).
+    Returns {user_id_str: {user_id, latitude, longitude, speed, heading, updated_at, is_online, status}}."""
+    from app.services import presence_service
+
+    active_ids_raw = await get_active_user_ids(redis, trip_id, db=db)
+    merged_ids: List[uuid.UUID] = list(user_ids)
+    seen = {str(u) for u in merged_ids}
+    for raw_uid in active_ids_raw:
+        uid_str = str(raw_uid)
+        if uid_str not in seen:
+            try:
+                merged_ids.append(uuid.UUID(uid_str))
+                seen.add(uid_str)
+            except ValueError:
+                continue
+
+    if not merged_ids:
+        return {}
+
+    locations = await get_live_locations(redis, trip_id, merged_ids, db=db)
+    online_map = await presence_service.get_online_status(redis, trip_id, merged_ids)
+
+    snapshot: Dict[str, Dict[str, Any]] = {}
+    for uid in merged_ids:
+        uid_str = str(uid)
+        loc = locations.get(uid_str)
+        is_online = bool(online_map.get(uid_str, False))
+        snapshot[uid_str] = {
+            "user_id": uid_str,
+            "latitude": float(loc["latitude"]) if loc and loc.get("latitude") is not None else None,
+            "longitude": float(loc["longitude"]) if loc and loc.get("longitude") is not None else None,
+            "accuracy": float(loc["accuracy"]) if loc and loc.get("accuracy") is not None else None,
+            "speed": float(loc["speed"]) if loc and loc.get("speed") is not None else None,
+            "heading": float(loc["heading"]) if loc and loc.get("heading") is not None else None,
+            "recorded_at": loc.get("recorded_at") if loc else None,
+            "updated_at": loc.get("updated_at") or loc.get("recorded_at") if loc else None,
+            "is_online": is_online,
+            "status": "ONLINE" if is_online else "OFFLINE",
+        }
+    return snapshot
 
 
 async def clear_trip_state(redis: Optional[Redis], trip_id: uuid.UUID, user_ids: List[uuid.UUID]) -> None:

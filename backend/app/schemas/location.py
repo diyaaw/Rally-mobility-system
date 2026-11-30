@@ -1,11 +1,13 @@
+import math
 import uuid
 from datetime import datetime
 from typing import List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 DEFAULT_LOCATION_HISTORY_LIMIT = 500
 MAX_LOCATION_HISTORY_LIMIT = 5000
+MAX_LOCATION_BATCH_SIZE = 200
 
 
 class LocationCreate(BaseModel):
@@ -18,6 +20,31 @@ class LocationCreate(BaseModel):
     # Degrees: 0 = North, 90 = East, 180 = South, 270 = West.
     heading: Optional[float] = Field(None, ge=0, lt=360)
     recorded_at: Optional[datetime] = None
+
+    @model_validator(mode="after")
+    def _ensure_finite_coordinates(self) -> "LocationCreate":
+        if not math.isfinite(self.latitude) or not math.isfinite(self.longitude):
+            raise ValueError("Coordinates must be finite numbers.")
+        return self
+
+
+class StandaloneLocationCreate(LocationCreate):
+    """Payload for POST /api/v1/locations when trip_id is supplied in body."""
+    trip_id: uuid.UUID
+
+
+class LocationBatchCreate(BaseModel):
+    """Offline queue bulk-flush payload."""
+    locations: List[LocationCreate] = Field(..., min_length=1, max_length=MAX_LOCATION_BATCH_SIZE)
+
+
+class StandaloneLocationBatchCreate(LocationBatchCreate):
+    trip_id: uuid.UUID
+
+
+class LocationBatchResponse(BaseModel):
+    accepted_count: int
+    latest: Optional["LocationResponse"] = None
 
 
 class LocationResponse(BaseModel):

@@ -30,7 +30,7 @@ async def mark_online(
     if redis is not None and hasattr(redis, "set"):
         try:
             ttl = ttl_seconds if ttl_seconds is not None else settings.PRESENCE_TTL_SECONDS
-            await redis.set(presence_key(trip_id, user_id), "1", ex=ttl)
+            await redis.set(presence_key(trip_id, user_id), "online", ex=ttl)
         except Exception as exc:
             logger.debug("Failed to set presence in Redis: %s", exc)
 

@@ -8,8 +8,17 @@ import RallyOverview from '@/components/dashboard/RallyOverview';
 import LocationStatus from '@/components/dashboard/LocationStatus';
 import MemberList from '@/components/dashboard/MemberList';
 import GroupHealthCard from '@/components/dashboard/GroupHealthCard';
-import LiveMap from '@/components/map/LiveMap';
+import dynamic from 'next/dynamic';
 import SOSBanner from '@/components/dashboard/SOSBanner';
+
+const LiveMap = dynamic(() => import('@/components/map/LiveMap'), {
+  ssr: false,
+  loading: () => (
+    <div className="w-full h-full min-h-[360px] flex items-center justify-center bg-zinc-900 text-zinc-400 rounded-2xl">
+      Loading live map...
+    </div>
+  ),
+});
 import { ShieldCheck, AlertTriangle } from 'lucide-react';
 import { useLocation } from '@/hooks/useLocation';
 

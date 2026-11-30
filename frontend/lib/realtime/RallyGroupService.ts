@@ -930,18 +930,23 @@ class RallyGroupService implements GroupService {
         }
         break;
       }
+      case 'MEMBER_STATUS_CHANGED':
       case 'presence_update': {
-        const existing = this.livePositions.get(message.data.user_id);
-        const groupMember = this.group?.members.find((m) => m.id === message.data.user_id);
+        const pData: any = (message as any).data || message;
+        const uid = pData.user_id;
+        if (!uid) break;
+        const nextStatus = (pData.status === 'OFFLINE' ? 'OFFLINE' : 'ONLINE') as 'ONLINE' | 'OFFLINE';
+        const existing = this.livePositions.get(uid);
+        const groupMember = this.group?.members.find((m) => m.id === uid);
         if (existing) {
-          this.livePositions.set(message.data.user_id, {
+          this.livePositions.set(uid, {
             ...existing,
-            status: message.data.status,
-            recorded_at: message.data.status === 'OFFLINE' ? (existing.recorded_at || new Date().toISOString()) : new Date().toISOString(),
+            status: nextStatus,
+            recorded_at: nextStatus === 'OFFLINE' ? (existing.recorded_at || pData.last_seen || new Date().toISOString()) : (pData.last_seen || new Date().toISOString()),
           });
         } else {
-          this.livePositions.set(message.data.user_id, {
-            user_id: message.data.user_id,
+          this.livePositions.set(uid, {
+            user_id: uid,
             name: groupMember?.name ?? null,
             role: groupMember?.role === 'Leader' ? 'LEADER' : 'MEMBER',
             latitude: groupMember?.lat ?? null,
@@ -949,8 +954,8 @@ class RallyGroupService implements GroupService {
             accuracy: null,
             speed: null,
             heading: null,
-            recorded_at: new Date().toISOString(),
-            status: message.data.status,
+            recorded_at: pData.last_seen || new Date().toISOString(),
+            status: nextStatus,
           });
         }
         this.rebuildGroup();
@@ -1114,7 +1119,7 @@ class RallyGroupService implements GroupService {
     this.isRefreshing = true;
     this.lastRefreshTime = now;
     try {
-      const [dashboard, members, alerts, activeSosList] = await Promise.all([
+      const [dashboard, members, alerts, activeSosList, liveSnapshot] = await Promise.all([
         analyticsApi.getDashboard(this.apiTrip.id).catch((err) => {
           console.warn('Dashboard fetch deferred:', err);
           return null;
@@ -1122,10 +1127,36 @@ class RallyGroupService implements GroupService {
         groupsApi.getGroupMembers(this.apiGroup.id).catch(() => [] as ApiGroupMember[]),
         alertsApi.listActiveTripAlerts(this.apiTrip.id).catch(() => [] as ApiAlert[]),
         sosApi.listActiveTripSOS(this.apiTrip.id).catch(() => [] as ApiSOSEvent[]),
+        locationsApi.getLiveTripLocations(this.apiTrip.id).catch(() => null),
       ]);
       if (dashboard) {
         this.lastDashboard = dashboard;
         this.apiTrip = { ...this.apiTrip, status: dashboard.trip.status };
+      }
+      // Hydrate livePositions from Redis snapshot without erasing fresher WS coordinates
+      if (liveSnapshot?.members && Array.isArray(liveSnapshot.members)) {
+        for (const lm of liveSnapshot.members) {
+          if (!lm?.user_id) continue;
+          const existing = this.livePositions.get(lm.user_id);
+          const snapLat = lm.latitude != null ? Number(lm.latitude) : NaN;
+          const snapLng = lm.longitude != null ? Number(lm.longitude) : NaN;
+          const hasSnapCoords = Number.isFinite(snapLat) && Number.isFinite(snapLng) && (snapLat !== 0 || snapLng !== 0);
+          const existingMs = existing?.recorded_at ? Date.parse(existing.recorded_at) : 0;
+          const snapMs = lm.recorded_at ? Date.parse(lm.recorded_at) : 0;
+          const useSnapCoords = hasSnapCoords && (!existing?.latitude || snapMs >= existingMs);
+          this.livePositions.set(lm.user_id, {
+            user_id: lm.user_id,
+            name: existing?.name ?? null,
+            role: existing?.role ?? 'MEMBER',
+            latitude: useSnapCoords ? snapLat : (existing?.latitude ?? null),
+            longitude: useSnapCoords ? snapLng : (existing?.longitude ?? null),
+            accuracy: useSnapCoords ? (lm.accuracy ?? null) : (existing?.accuracy ?? null),
+            speed: useSnapCoords ? (lm.speed ?? null) : (existing?.speed ?? null),
+            heading: useSnapCoords ? (lm.heading ?? null) : (existing?.heading ?? null),
+            recorded_at: useSnapCoords ? (lm.recorded_at ?? existing?.recorded_at ?? null) : (existing?.recorded_at ?? lm.recorded_at ?? null),
+            status: lm.is_online || lm.status === 'ONLINE' ? 'ONLINE' : (existing?.status ?? 'OFFLINE'),
+          });
+        }
       }
       this.activeAlerts = Array.isArray(alerts) ? alerts : (alerts as any)?.alerts ?? [];
       this.activeSOS = Array.isArray(activeSosList) ? activeSosList : [];
@@ -1186,7 +1217,14 @@ class RallyGroupService implements GroupService {
       const alert = alertsByUser.get(m.user_id);
       const isCurrent = m.user_id === this.currentUserId;
       const isSocketConnected = this.connectionStatus === 'CONNECTED';
-      const online = live?.status === 'ONLINE' || (isCurrent && isSocketConnected);
+      const lastSeenIso = live?.recorded_at ?? null;
+      const lastSeenDiff = lastSeenIso ? Date.now() - Date.parse(lastSeenIso) : NaN;
+      const updatedRecently = Number.isFinite(lastSeenDiff) && lastSeenDiff < 90_000;
+      const online =
+        live?.status === 'ONLINE' ||
+        dashboardEntry?.presence === 'ONLINE' ||
+        updatedRecently ||
+        (isCurrent && isSocketConnected);
 
       const prevMember = this.group?.members.find((prev) => prev.id === m.user_id);
       const liveLat = live?.latitude != null ? Number(live.latitude) : NaN;
@@ -1201,14 +1239,17 @@ class RallyGroupService implements GroupService {
         : (prevMember && prevMember.lng !== 0 ? prevMember.lng : (Number.isFinite(fallbackLng) ? fallbackLng : 0));
 
       const locationSharing = Boolean((lat !== 0 || lng !== 0) && (live?.recorded_at || prevMember?.locationSharing));
+      const liveAgeMs = live?.recorded_at ? Date.now() - Date.parse(live.recorded_at) : NaN;
+      const isLocationStale = Number.isFinite(liveAgeMs) && liveAgeMs > 30_000;
 
+      // Separate Connection Health (online via WS/heartbeat) from Location Freshness (>30s stale)
       const status: SafetyStatus = !online
         ? 'offline'
         : alert?.severity === 'CRITICAL'
           ? 'critical'
           : alert
             ? 'warning'
-            : (locationSharing && dashboardEntry?.movement_state === 'STALE')
+            : (isLocationStale || (locationSharing && dashboardEntry?.movement_state === 'STALE'))
               ? 'stale'
               : 'safe';
 

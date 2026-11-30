@@ -730,18 +730,9 @@ export default function LiveMap(props: LiveMapProps) {
     };
   }, []);
 
-  // ── Fallback to OpenStreetMap when Google Maps key is not configured or failed auth ────
+  // ── Silently render OpenStreetMap when Google Maps key is missing or failed auth ────
   if (!hasGoogleMapsKey() || googleAuthFailed) {
-    return (
-      <div className="relative w-full h-full min-h-[420px]">
-        {googleAuthFailed && (
-          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-[1001] bg-amber-500/95 text-black text-xs font-semibold px-3 py-1.5 rounded-full shadow-lg flex items-center gap-1.5 backdrop-blur">
-            <span>Maps JavaScript API not activated on this key — using OpenStreetMap fallback</span>
-          </div>
-        )}
-        <OsmLiveMap {...props} deviceLoc={deviceLoc} />
-      </div>
-    );
+    return <OsmLiveMap {...props} deviceLoc={deviceLoc} />;
   }
 
   return (

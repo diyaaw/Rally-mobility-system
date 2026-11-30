@@ -23,7 +23,9 @@ export default function MembersSnapshotPanel({ members }: { members: Member[] })
 
         {/* Members List */}
         <div className="space-y-2">
-          {members.map((member) => (
+          {(members ?? []).map((member) => {
+            const displayName = member?.name || 'Rally Member';
+            return (
             <Link
               key={member.id}
               href="/dashboard/members"
@@ -33,11 +35,11 @@ export default function MembersSnapshotPanel({ members }: { members: Member[] })
               <div className="flex items-center gap-3 min-w-0">
                 <div className="relative shrink-0">
                   <div className="w-8 h-8 rounded-full bg-white/10 border border-white/20 text-white font-bold font-mono text-xs flex items-center justify-center">
-                    {member.name.charAt(0)}
+                    {displayName.charAt(0).toUpperCase()}
                   </div>
                   <span
                     className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border border-black ${
-                      member.online ? 'bg-emerald-400' : 'bg-neutral-500'
+                      member?.online ? 'bg-emerald-400' : 'bg-neutral-500'
                     }`}
                   />
                 </div>
@@ -45,23 +47,23 @@ export default function MembersSnapshotPanel({ members }: { members: Member[] })
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <p className="text-xs font-semibold text-white group-hover:text-cyan-300 transition-colors truncate">
-                      {member.name}
+                      {displayName}
                     </p>
-                    {member.role === 'Leader' && (
+                    {member?.role === 'Leader' && (
                       <span className="px-1.5 py-0.2 text-[9px] font-mono font-bold uppercase bg-white/10 text-white/70 rounded">
                         LEADER
                       </span>
                     )}
                   </div>
                   <p className="text-[11px] font-mono text-white/40 truncate">
-                    {member.online ? (
-                      member.distanceFromGroupM === 0 ? (
+                    {member?.online ? (
+                      (member?.distanceFromGroupM ?? 0) === 0 ? (
                         'Group center'
                       ) : (
                         <span className="text-amber-400/90">{member.distanceFromGroupM}m behind</span>
                       )
                     ) : (
-                      `Offline · ${member.lastSeen}`
+                      `Offline · ${member?.lastSeen ?? 'Recently'}`
                     )}
                   </p>
                 </div>
@@ -79,7 +81,8 @@ export default function MembersSnapshotPanel({ members }: { members: Member[] })
                 )}
               </div>
             </Link>
-          ))}
+            );
+          })}
         </div>
       </div>
 

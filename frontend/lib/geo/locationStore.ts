@@ -36,7 +36,32 @@ export interface LocationStoreState {
   lastUpdatedAt: number | null;
 }
 
-const MIN_SEND_INTERVAL_MS = 2000;
+const FAST_INTERVAL_MS = 2500;       // > 15 km/h (4.17 m/s) -> 2-3s
+const NORMAL_INTERVAL_MS = 4500;     // 5–15 km/h (1.39–4.17 m/s) -> 4-5s
+const STATIONARY_INTERVAL_MS = 12000; // < 5 km/h (< 1.39 m/s) -> 12-15s
+const MIN_DISPLACEMENT_METERS = 5;
+
+function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6_371_000;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+
+function getAdaptiveIntervalMs(speedMps: number | null | undefined): number {
+  if (speedMps == null || !Number.isFinite(speedMps) || speedMps < 1.39) {
+    return STATIONARY_INTERVAL_MS;
+  }
+  if (speedMps > 4.17) {
+    return FAST_INTERVAL_MS;
+  }
+  return NORMAL_INTERVAL_MS;
+}
 
 class LocationStore {
   private state: LocationStoreState = {
@@ -264,7 +289,7 @@ class LocationStore {
       },
       {
         enableHighAccuracy,
-        maximumAge: enableHighAccuracy ? 5000 : 15000,
+        maximumAge: enableHighAccuracy ? 0 : 15000,
         timeout: enableHighAccuracy ? 15000 : 25000,
       }
     );
@@ -272,16 +297,20 @@ class LocationStore {
 
   private dispatchLocationUpdate(loc: LocationData): void {
     const now = Date.now();
-    const sameCoords =
-      this.lastSentCoords &&
-      this.lastSentCoords.lat === loc.latitude &&
-      this.lastSentCoords.lng === loc.longitude;
+    const elapsedMs = now - this.lastSentAt;
+    const minIntervalMs = getAdaptiveIntervalMs(loc.speed);
+    const movedMeters = this.lastSentCoords
+      ? haversineMeters(this.lastSentCoords.lat, this.lastSentCoords.lng, loc.latitude, loc.longitude)
+      : Infinity;
 
-    if (sameCoords && now - this.lastSentAt < MIN_SEND_INTERVAL_MS * 2) {
-      return;
-    }
-    if (now - this.lastSentAt < MIN_SEND_INTERVAL_MS) {
-      return;
+    // Adaptive GPS sampling + 5m displacement filter (bypass only on initial fix or >30s heartbeat)
+    if (this.lastSentCoords) {
+      if (elapsedMs < minIntervalMs) {
+        return;
+      }
+      if (movedMeters < MIN_DISPLACEMENT_METERS && elapsedMs < 30_000) {
+        return;
+      }
     }
 
     this.lastSentAt = now;

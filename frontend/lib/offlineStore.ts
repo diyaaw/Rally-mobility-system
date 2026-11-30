@@ -7,20 +7,20 @@ export interface QueuedLocationRecord extends LocationCreate {
 }
 
 export interface RallyOfflineDB extends DBSchema {
-  queued_locations: {
+  unsynced_locations: {
     key: number;
     value: QueuedLocationRecord;
   };
 }
 
 export const OFFLINE_DB_NAME = 'rally_offline_db';
-export const QUEUED_LOCATIONS_STORE = 'queued_locations';
-export const OFFLINE_DB_VERSION = 1;
+export const QUEUED_LOCATIONS_STORE = 'unsynced_locations';
+export const OFFLINE_DB_VERSION = 3;
 
 let dbPromise: Promise<IDBPDatabase<RallyOfflineDB>> | null = null;
 
 /**
- * Lazily opens and initializes the IndexedDB store for offline GPS pings.
+ * Lazily opens and initializes the IndexedDB store (`offline_locations`) for offline GPS pings.
  */
 export function getOfflineDB(): Promise<IDBPDatabase<RallyOfflineDB>> {
   if (typeof window === 'undefined') {

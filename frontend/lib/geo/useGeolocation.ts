@@ -27,8 +27,18 @@ export interface GeoPosition {
 
 export type GeoErrorType = 'permission_denied' | 'position_unavailable' | 'timeout' | 'unsupported';
 
-export const LOCATION_UPDATE_INTERVAL_MS = 5000;
-export const LOCATION_DISTANCE_THRESHOLD_M = 10;
+export const LOCATION_UPDATE_INTERVAL_MS = 4000;
+export const LOCATION_DISTANCE_THRESHOLD_M = 5;
+
+function getAdaptiveIntervalMs(speedMps: number | null | undefined): number {
+  if (speedMps == null || !Number.isFinite(speedMps) || speedMps < 1.39) {
+    return 12000; // Stationary (< 5 km/h)
+  }
+  if (speedMps > 11.11) {
+    return 2000; // Moving fast (> 40 km/h)
+  }
+  return 4000; // Moving normally
+}
 
 function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const R = 6_371_000;
@@ -97,8 +107,11 @@ export function useGeolocation({
         const last = lastSentRef.current;
         const elapsedMs = last ? now - last.time : Infinity;
         const movedMeters = last ? haversineMeters(last.lat, last.lon, next.latitude, next.longitude) : Infinity;
+        const effectiveInterval = minIntervalMs === LOCATION_UPDATE_INTERVAL_MS
+          ? getAdaptiveIntervalMs(next.speed)
+          : minIntervalMs;
 
-        if (elapsedMs >= minIntervalMs && movedMeters >= minDistanceMeters) {
+        if (elapsedMs >= effectiveInterval && movedMeters >= minDistanceMeters) {
           lastSentRef.current = { lat: next.latitude, lon: next.longitude, time: now };
           onUpdateRef.current(next);
         }

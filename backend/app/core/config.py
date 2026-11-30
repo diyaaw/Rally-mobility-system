@@ -374,7 +374,7 @@ class Settings(BaseSettings):
     # update has arrived" -- not how often updates are expected.
     # -------------------------------------------------------------------------
     LIVE_LOCATION_TTL_SECONDS: int = 300   # 5 min -- location goes stale fast
-    PRESENCE_TTL_SECONDS: int = 60         # 1 min -- heartbeat keeps this fresh
+    PRESENCE_TTL_SECONDS: int = 45         # 45s -- heartbeat keeps this fresh
 
     # -------------------------------------------------------------------------
     # Request body size cap (app/core/middleware.py MaxBodySizeMiddleware)

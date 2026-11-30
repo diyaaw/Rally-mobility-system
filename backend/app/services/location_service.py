@@ -80,6 +80,44 @@ def record_location(db: Session, trip: Trip, user_id: uuid.UUID, data: LocationC
     return location
 
 
+def record_location_batch(
+    db: Session, trip: Trip, user_id: uuid.UUID, items: List[LocationCreate]
+) -> List[LocationHistory]:
+    """Persists a chronologically sorted batch of buffered offline GPS points
+    in a single DB transaction, preserving each point's original recorded_at."""
+    if trip.status != TripStatus.ACTIVE:
+        raise AppHTTPException(
+            status_code=409,
+            code="INVALID_TRIP_STATE",
+            detail="Location can only be submitted for an active trip.",
+        )
+
+    rows: List[LocationHistory] = []
+    for item in items:
+        recorded_at = _normalize_recorded_at(item.recorded_at)
+        rows.append(
+            LocationHistory(
+                trip_id=trip.id,
+                group_id=trip.group_id,
+                user_id=user_id,
+                location=_point_wkt(item.latitude, item.longitude),
+                latitude=float(item.latitude),
+                longitude=float(item.longitude),
+                accuracy=item.accuracy,
+                speed=item.speed,
+                heading=item.heading,
+                recorded_at=recorded_at,
+            )
+        )
+
+    rows.sort(key=lambda r: r.recorded_at)
+    db.add_all(rows)
+    db.commit()
+    for row in rows:
+        db.refresh(row)
+    return rows
+
+
 def get_location_history(db: Session, trip_id: uuid.UUID, query: LocationHistoryQuery) -> List[LocationHistory]:
     stmt = select(LocationHistory).where(LocationHistory.trip_id == trip_id)
 

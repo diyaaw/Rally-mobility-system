@@ -191,6 +191,10 @@ async def handle_client_message(
         await presence_service.mark_online(redis, ctx.trip_id, ctx.user_id)
         return build_heartbeat_ack()
 
+    if envelope.type in ("PING", "ping"):
+        await presence_service.mark_online(redis, ctx.trip_id, ctx.user_id)
+        return {"type": "PONG", "data": {"server_time": datetime.now(timezone.utc).isoformat()}}
+
     if envelope.type == "location_update":
         return await _handle_location_update(
             envelope, db, redis, ctx, rate_limiter, trip_active, db_factory=db_factory
@@ -405,6 +409,10 @@ async def handle_group_client_message(
     if envelope.type == "heartbeat":
         await presence_service.mark_online(redis, ctx.group_id, ctx.user_id)
         return build_heartbeat_ack()
+
+    if envelope.type in ("PING", "ping"):
+        await presence_service.mark_online(redis, ctx.group_id, ctx.user_id)
+        return {"type": "PONG", "data": {"server_time": datetime.now(timezone.utc).isoformat()}}
 
     if envelope.type == "location_update":
         if not rate_limiter.allow():

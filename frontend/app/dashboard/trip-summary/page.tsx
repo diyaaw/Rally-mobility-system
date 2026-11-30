@@ -4,9 +4,18 @@ import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { useEffect, useState, Suspense } from 'react';
 import { Route, Clock, Users, BellRing, Navigation2, UsersRound, Octagon, Siren, CheckCircle2, Loader2 } from 'lucide-react';
+import dynamic from 'next/dynamic';
 import RiskRing from '@/components/dashboard/RiskRing';
-import RouteReplayMap from '@/components/map/RouteReplayMap';
 import * as tripsApi from '@/lib/api/trips';
+
+const RouteReplayMap = dynamic(() => import('@/components/map/RouteReplayMap'), {
+  ssr: false,
+  loading: () => (
+    <div className="w-full h-full min-h-[360px] flex items-center justify-center bg-zinc-900 text-zinc-400 rounded-2xl">
+      Loading route replay map...
+    </div>
+  ),
+});
 import * as analyticsApi from '@/lib/api/analytics';
 import * as routesApi from '@/lib/api/routes';
 import type { TripSummary } from '@/lib/mock/types';
