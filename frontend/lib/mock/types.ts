@@ -14,7 +14,11 @@ export interface Member {
   speedKmh: number;
   headingDeg: number;
   distanceFromGroupM: number;
-  lastSeen: string; // human readable, e.g. "Just now" | "2 min ago"
+  lastSeen: string; // human readable connection last-seen, e.g. "Just now" | "2 min ago"
+  lastSeenAt?: string | null; // ISO UTC timestamp of last connection heartbeat/activity
+  locationUpdatedAt?: string | null; // ISO UTC timestamp of latest GPS fix
+  locationAgeLabel?: string; // human readable location freshness, e.g. "Live · Just now"
+  isLocationStale?: boolean;
 }
 
 export type AlertType = 'separation' | 'route_deviation' | 'connectivity' | 'stop' | 'sos';

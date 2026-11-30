@@ -10,12 +10,13 @@ Two layers coexist in this file:
      via websocket.send_json(), not via Pydantic serialisation.
 """
 
+import math
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 # ---------------------------------------------------------------------------
@@ -146,6 +147,13 @@ class LocationCreate(BaseModel):
     recorded_at: Optional[datetime] = None
     timestamp: Optional[Any] = None
 
+    @field_validator("latitude", "longitude", "accuracy", "speed", "heading")
+    @classmethod
+    def _must_be_finite(cls, v: Optional[float]) -> Optional[float]:
+        if v is not None and not math.isfinite(v):
+            raise ValueError("Location coordinate/telemetry must be a finite number.")
+        return v
+
 
 # ---------------------------------------------------------------------------
 # Builder helpers — return plain dicts for websocket.send_json()
@@ -206,10 +214,17 @@ def build_trip_state(trip_id: Any, members: List[Dict[str, Any]]) -> Dict[str, A
     return {"type": "trip_state", "data": {"trip_id": str(trip_id), "members": members}}
 
 
-def build_presence_update(user_id: Any, status: Union[PresenceStatus, str]) -> Dict[str, Any]:
+def build_presence_update(
+    user_id: Any,
+    status: Union[PresenceStatus, str],
+    last_seen_at: Optional[str] = None,
+) -> Dict[str, Any]:
     # Unwrap enum value so we always emit "ONLINE"/"OFFLINE", not "PresenceStatus.ONLINE".
     status_str = status.value if isinstance(status, PresenceStatus) else str(status)
-    return {"type": "presence_update", "data": {"user_id": str(user_id), "status": status_str}}
+    data: Dict[str, Any] = {"user_id": str(user_id), "status": status_str}
+    if last_seen_at is not None:
+        data["last_seen_at"] = last_seen_at
+    return {"type": "presence_update", "data": data}
 
 
 def build_trip_ended(trip_id: Any, status: str) -> Dict[str, Any]:

@@ -17,7 +17,7 @@ import type { ClientLocationUpdateMessage, ClientMessage, ConnectionStatus, Serv
 
 const BASE_BACKOFF_MS = 1000;
 const MAX_BACKOFF_MS = 16000;
-const HEARTBEAT_INTERVAL_MS = 25000;
+const HEARTBEAT_INTERVAL_MS = 15000;
 
 type Listener = (message: ServerMessage) => void;
 type StatusListener = (status: ConnectionStatus) => void;
@@ -36,11 +36,60 @@ export class TripSocket {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private intentionallyClosed = false;
+  private lifecycleBound = false;
 
   constructor(scopeId: string, getToken: () => Promise<string | null>, scope: SocketScope = 'trip') {
     this.scopeId = scopeId;
     this.scope = scope;
     this.getToken = getToken;
+  }
+
+  private handleBrowserOnline = (): void => {
+    if (this.intentionallyClosed) return;
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      if (this.reconnectTimer) {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
+      this.reconnectAttempt = 0;
+      void this.open();
+    } else {
+      this.send({ type: 'heartbeat' });
+    }
+  };
+
+  private handleVisibilityChange = (): void => {
+    if (typeof document === 'undefined' || document.visibilityState !== 'visible' || this.intentionallyClosed) {
+      return;
+    }
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.send({ type: 'heartbeat' });
+    } else if (!this.ws || this.ws.readyState === WebSocket.CLOSED) {
+      if (this.reconnectTimer) {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
+      this.reconnectAttempt = 0;
+      void this.open();
+    }
+  };
+
+  private bindLifecycleListeners(): void {
+    if (this.lifecycleBound || typeof window === 'undefined') return;
+    this.lifecycleBound = true;
+    window.addEventListener('online', this.handleBrowserOnline);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+  }
+
+  private unbindLifecycleListeners(): void {
+    if (!this.lifecycleBound || typeof window === 'undefined') return;
+    this.lifecycleBound = false;
+    window.removeEventListener('online', this.handleBrowserOnline);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    }
   }
 
   getStatus(): ConnectionStatus {
@@ -62,11 +111,13 @@ export class TripSocket {
       return;
     }
     this.intentionallyClosed = false;
+    this.bindLifecycleListeners();
     await this.open();
   }
 
   disconnect(): void {
     this.intentionallyClosed = true;
+    this.unbindLifecycleListeners();
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.stopHeartbeat();
     this.ws?.close(1000, 'client disconnect');
@@ -104,6 +155,7 @@ export class TripSocket {
     ws.onopen = () => {
       this.reconnectAttempt = 0;
       this.setStatus('CONNECTED');
+      this.send({ type: 'heartbeat' });
       this.startHeartbeat();
     };
 

@@ -454,6 +454,7 @@ class RallyGroupService implements GroupService {
   }
 
   updateMyPosition(lat: number, lng: number, speed: number | null, heading: number | null, accuracy?: number | null): void {
+    const nowIso = new Date().toISOString();
     if (this.currentUserId) {
       const existing = this.livePositions.get(this.currentUserId);
       this.livePositions.set(this.currentUserId, {
@@ -465,7 +466,8 @@ class RallyGroupService implements GroupService {
         accuracy: accuracy ?? null,
         speed: speed ?? 0,
         heading: heading ?? 0,
-        recorded_at: new Date().toISOString(),
+        recorded_at: nowIso,
+        last_seen_at: nowIso,
         status: 'ONLINE',
       });
       if (this.group) {
@@ -473,7 +475,19 @@ class RallyGroupService implements GroupService {
           ...this.group,
           members: this.group.members.map((m) =>
             m.id === this.currentUserId
-              ? { ...m, lat, lng, speedKmh: speed ? speed * 3.6 : 0, headingDeg: heading ?? 0, online: true }
+              ? {
+                  ...m,
+                  lat,
+                  lng,
+                  speedKmh: speed ? Math.round(speed * 3.6) : 0,
+                  headingDeg: heading ?? 0,
+                  online: true,
+                  locationSharing: true,
+                  locationUpdatedAt: nowIso,
+                  lastSeenAt: nowIso,
+                  locationAgeLabel: 'Live · Just now',
+                  isLocationStale: false,
+                }
               : m
           ),
         };
@@ -487,6 +501,7 @@ class RallyGroupService implements GroupService {
       accuracy: accuracy ?? null,
       speed,
       heading,
+      recorded_at: nowIso,
     });
   }
 
@@ -863,7 +878,9 @@ class RallyGroupService implements GroupService {
             longitude: hasValidCoords ? rawLng : (existing?.longitude ?? null),
             speed: rawSpeed != null ? Number(rawSpeed) : (existing?.speed ?? null),
             heading: member.heading != null ? Number(member.heading) : (existing?.heading ?? null),
-            status: member.status || (existing?.status ?? 'ONLINE'),
+            recorded_at: hasValidCoords ? (member.recorded_at ?? existing?.recorded_at ?? null) : (existing?.recorded_at ?? null),
+            last_seen_at: member.last_seen_at ?? existing?.last_seen_at ?? null,
+            status: member.status || existing?.status || 'OFFLINE',
           });
         }
         this.rebuildGroup();
@@ -901,6 +918,7 @@ class RallyGroupService implements GroupService {
           speed: parsedSpeed,
           heading: parsedHeading,
           recorded_at: incomingIso,
+          last_seen_at: new Date().toISOString(),
           status: 'ONLINE',
         });
         this.rebuildGroup();
@@ -933,23 +951,25 @@ class RallyGroupService implements GroupService {
       case 'presence_update': {
         const existing = this.livePositions.get(message.data.user_id);
         const groupMember = this.group?.members.find((m) => m.id === message.data.user_id);
+        const seenIso = message.data.last_seen_at ?? new Date().toISOString();
         if (existing) {
           this.livePositions.set(message.data.user_id, {
             ...existing,
             status: message.data.status,
-            recorded_at: message.data.status === 'OFFLINE' ? (existing.recorded_at || new Date().toISOString()) : new Date().toISOString(),
+            last_seen_at: seenIso,
           });
         } else {
           this.livePositions.set(message.data.user_id, {
             user_id: message.data.user_id,
             name: groupMember?.name ?? null,
             role: groupMember?.role === 'Leader' ? 'LEADER' : 'MEMBER',
-            latitude: groupMember?.lat ?? null,
-            longitude: groupMember?.lng ?? null,
+            latitude: groupMember && groupMember.lat !== 0 ? groupMember.lat : null,
+            longitude: groupMember && groupMember.lng !== 0 ? groupMember.lng : null,
             accuracy: null,
             speed: null,
             heading: null,
-            recorded_at: new Date().toISOString(),
+            recorded_at: groupMember?.locationUpdatedAt ?? null,
+            last_seen_at: seenIso,
             status: message.data.status,
           });
         }
@@ -1232,7 +1252,10 @@ class RallyGroupService implements GroupService {
         ? liveLng
         : (prevMember && prevMember.lng !== 0 ? prevMember.lng : (Number.isFinite(fallbackLng) ? fallbackLng : 0));
 
-      const locationSharing = Boolean((lat !== 0 || lng !== 0) && (live?.recorded_at || prevMember?.locationSharing));
+      const locationUpdatedAt = live?.recorded_at ?? prevMember?.locationUpdatedAt ?? null;
+      const locationSharing = Boolean((lat !== 0 || lng !== 0) && (locationUpdatedAt || prevMember?.locationSharing));
+      const locationAgeMs = locationUpdatedAt ? Date.now() - Date.parse(locationUpdatedAt) : NaN;
+      const isLocationStale = Boolean(locationSharing && Number.isFinite(locationAgeMs) && locationAgeMs > 60_000);
 
       const status: SafetyStatus = !online
         ? 'offline'
@@ -1240,13 +1263,19 @@ class RallyGroupService implements GroupService {
           ? 'critical'
           : alert
             ? 'warning'
-            : (locationSharing && dashboardEntry?.movement_state === 'STALE')
+            : (locationSharing && (isLocationStale || dashboardEntry?.movement_state === 'STALE'))
               ? 'stale'
               : 'safe';
 
-      const lastSeen = live?.recorded_at
-        ? relativeTime(live.recorded_at)
-        : (prevMember?.lastSeen ?? 'Just now');
+      const lastSeenAt = live?.last_seen_at ?? prevMember?.lastSeenAt ?? (online ? new Date().toISOString() : null);
+      const lastSeen = online
+        ? 'Online'
+        : (lastSeenAt ? relativeTime(lastSeenAt) : (prevMember?.lastSeen ?? 'Offline'));
+      const locationAgeLabel = !locationSharing || !locationUpdatedAt
+        ? 'No GPS yet'
+        : isLocationStale
+          ? `Stale · ${relativeTime(locationUpdatedAt)}`
+          : `Live · ${relativeTime(locationUpdatedAt)}`;
 
       return {
         id: m.user_id,
@@ -1265,6 +1294,10 @@ class RallyGroupService implements GroupService {
           ? Math.round(dashboardEntry.distance_from_group_center_meters)
           : (prevMember?.distanceFromGroupM ?? 0),
         lastSeen,
+        lastSeenAt,
+        locationUpdatedAt,
+        locationAgeLabel,
+        isLocationStale,
       };
     });
 
@@ -1423,6 +1456,9 @@ class RallyGroupService implements GroupService {
     this.lastDashboard = null;
     this.routeLoadedForTrip = null;
     this.group = null;
+    if (typeof window !== 'undefined') {
+      void import('@/lib/geo/locationStore').then(({ locationStore }) => locationStore.stopTracking()).catch(() => {});
+    }
     this.emit();
   }
 

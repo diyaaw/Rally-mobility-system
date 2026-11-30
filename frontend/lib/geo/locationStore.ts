@@ -36,7 +36,21 @@ export interface LocationStoreState {
   lastUpdatedAt: number | null;
 }
 
-const MIN_SEND_INTERVAL_MS = 2000;
+const MOVING_SEND_INTERVAL_MS = 2500;
+const STATIONARY_KEEPALIVE_MS = 30000;
+const MIN_MOVEMENT_METERS = 5;
+const MAX_ACCEPTABLE_ACCURACY_METERS = 250;
+
+function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const R = 6371000;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
 
 class LocationStore {
   private state: LocationStoreState = {
@@ -56,6 +70,7 @@ class LocationStore {
   private highAccuracy = true;
   private lastSentAt = 0;
   private lastSentCoords: { lat: number; lng: number } | null = null;
+  private lastPositionTimestamp = 0;
   private isFlushing = false;
 
   getState(): LocationStoreState {
@@ -94,6 +109,20 @@ class LocationStore {
     window.addEventListener('online', () => {
       void this.flushQueuedLocations();
     });
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          void this.flushQueuedLocations();
+          if (this.state.isTracking && !this.userStopped && 'geolocation' in navigator) {
+            navigator.geolocation.getCurrentPosition(
+              (pos) => this.handlePosition(pos),
+              () => {},
+              { enableHighAccuracy: this.highAccuracy, maximumAge: 3000, timeout: 10000 }
+            );
+          }
+        }
+      });
+    }
     if (navigator.onLine) {
       void this.flushQueuedLocations();
     }
@@ -186,49 +215,78 @@ class LocationStore {
     this.startWatch(true);
   }
 
+  startTrackingIfAllowed(): void {
+    this.ensureInitialized();
+    if (this.userStopped || this.state.isTracking) return;
+    if (this.state.permissionState === 'granted') {
+      this.startTracking();
+    }
+  }
+
+  private handlePosition(position: GeolocationPosition): void {
+    const { latitude, longitude, accuracy, speed, heading } = position.coords;
+
+    if (
+      typeof latitude !== 'number' ||
+      typeof longitude !== 'number' ||
+      !Number.isFinite(latitude) ||
+      !Number.isFinite(longitude) ||
+      latitude < -90 ||
+      latitude > 90 ||
+      longitude < -180 ||
+      longitude > 180 ||
+      (latitude === 0 && longitude === 0)
+    ) {
+      return;
+    }
+
+    const fixTimestamp = position.timestamp || Date.now();
+    // Ignore stale/out-of-order cached fixes older than our latest processed fix
+    if (this.lastPositionTimestamp > 0 && fixTimestamp < this.lastPositionTimestamp) {
+      return;
+    }
+
+    // Filter out noisy low-accuracy spikes when we already have a reasonably fresh accurate fix
+    const prevLoc = this.state.location;
+    const hasRecentAccurateFix =
+      prevLoc != null &&
+      this.state.lastUpdatedAt != null &&
+      Date.now() - this.state.lastUpdatedAt < 60_000 &&
+      (prevLoc.accuracy ?? 999) <= 150;
+    if (typeof accuracy === 'number' && Number.isFinite(accuracy) && accuracy > MAX_ACCEPTABLE_ACCURACY_METERS && hasRecentAccurateFix) {
+      return;
+    }
+
+    this.lastPositionTimestamp = fixTimestamp;
+
+    const payload: LocationData = {
+      latitude,
+      longitude,
+      accuracy,
+      speed,
+      heading,
+      timestamp: fixTimestamp,
+    };
+
+    this.setState({
+      location: payload,
+      isTracking: true,
+      gpsStatus: 'enabled',
+      permissionState: 'granted',
+      error: null,
+      errorType: null,
+      lastUpdatedAt: Date.now(),
+    });
+
+    this.dispatchLocationUpdate(payload);
+  }
+
   private startWatch(enableHighAccuracy: boolean): void {
     this.clearWatch();
     if (typeof window === 'undefined' || !('geolocation' in navigator)) return;
 
     this.watchId = navigator.geolocation.watchPosition(
-      (position) => {
-        const { latitude, longitude, accuracy, speed, heading } = position.coords;
-
-        if (
-          typeof latitude !== 'number' ||
-          typeof longitude !== 'number' ||
-          isNaN(latitude) ||
-          isNaN(longitude) ||
-          latitude < -90 ||
-          latitude > 90 ||
-          longitude < -180 ||
-          longitude > 180 ||
-          (latitude === 0 && longitude === 0)
-        ) {
-          return;
-        }
-
-        const payload: LocationData = {
-          latitude,
-          longitude,
-          accuracy,
-          speed,
-          heading,
-          timestamp: position.timestamp || Date.now(),
-        };
-
-        this.setState({
-          location: payload,
-          isTracking: true,
-          gpsStatus: 'enabled',
-          permissionState: 'granted',
-          error: null,
-          errorType: null,
-          lastUpdatedAt: Date.now(),
-        });
-
-        this.dispatchLocationUpdate(payload);
-      },
+      (position) => this.handlePosition(position),
       (err) => {
         if (err.code === err.PERMISSION_DENIED) {
           this.clearWatch();
@@ -272,16 +330,23 @@ class LocationStore {
 
   private dispatchLocationUpdate(loc: LocationData): void {
     const now = Date.now();
-    const sameCoords =
-      this.lastSentCoords &&
-      this.lastSentCoords.lat === loc.latitude &&
-      this.lastSentCoords.lng === loc.longitude;
+    const elapsedMs = now - this.lastSentAt;
 
-    if (sameCoords && now - this.lastSentAt < MIN_SEND_INTERVAL_MS * 2) {
-      return;
-    }
-    if (now - this.lastSentAt < MIN_SEND_INTERVAL_MS) {
-      return;
+    if (this.lastSentCoords) {
+      const movedMeters = haversineMeters(
+        this.lastSentCoords.lat,
+        this.lastSentCoords.lng,
+        loc.latitude,
+        loc.longitude
+      );
+      const isMoving = movedMeters >= MIN_MOVEMENT_METERS || (loc.speed != null && loc.speed >= 0.8);
+
+      if (!isMoving && elapsedMs < STATIONARY_KEEPALIVE_MS) {
+        return;
+      }
+      if (isMoving && elapsedMs < MOVING_SEND_INTERVAL_MS) {
+        return;
+      }
     }
 
     this.lastSentAt = now;

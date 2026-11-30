@@ -26,6 +26,12 @@ def presence_key(trip_id, user_id) -> str:
     return f"trip:{trip_id}:presence:{user_id}"
 
 
+def last_seen_key(trip_id, user_id) -> str:
+    """Persists the member's last-seen connection timestamp (ISO UTC)
+    across presence expiry/disconnects independently of GPS timestamps."""
+    return f"trip:{trip_id}:last_seen:{user_id}"
+
+
 def trip_channel(trip_id) -> str:
     """Redis Pub/Sub channel every FastAPI instance with local WebSocket
     connections for this trip subscribes to — the cross-instance broadcast

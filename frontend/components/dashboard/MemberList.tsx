@@ -25,6 +25,17 @@ export default function MemberList({ members }: { members: Member[] }) {
                 {m.name}
                 {m.isCurrentUser && <span className="text-muted-foreground text-xs ml-1.5">(You)</span>}
               </p>
+              <div className="flex items-center gap-2 text-[11px] text-muted-foreground truncate">
+                <span className={m.online ? 'text-emerald-400 font-medium' : 'text-muted-foreground'}>
+                  {m.online ? 'Online' : `Offline · ${m.lastSeen || 'Recently'}`}
+                </span>
+                {m.locationAgeLabel && (
+                  <>
+                    <span>•</span>
+                    <span className={m.isLocationStale ? 'text-amber-400' : ''}>{m.locationAgeLabel}</span>
+                  </>
+                )}
+              </div>
             </div>
           </div>
         ))}
