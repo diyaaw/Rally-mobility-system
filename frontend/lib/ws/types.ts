@@ -211,11 +211,20 @@ export interface ServerReadinessUpdatedMessage {
   };
 }
 
+export interface ServerMembershipEventMessage {
+  type: 'member_joined' | 'member_left' | 'member_removed';
+  data: {
+    group_id: string;
+    user_id: string;
+  };
+}
+
 export type ServerMessage =
   | ServerTripStateMessage
   | ServerLocationUpdateMessage
   | ServerLocationAckMessage
   | ServerPresenceUpdateMessage
+  | ServerMembershipEventMessage
   | ServerTripStartedMessage
   | ServerTripEndedMessage
   | ServerHeartbeatAckMessage

@@ -40,7 +40,7 @@ export default function MemberCard({ member, onClick }: { member: Member; onClic
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" /> Online
             </span>
             <span className="flex items-center gap-1">
-              <Gauge className="w-3.5 h-3.5" /> {member.speedKmh} km/h
+              <Gauge className="w-3.5 h-3.5" /> {member.locationSharing ? `${member.speedKmh} km/h` : 'Location Inactive'}
             </span>
             <span>{member.distanceFromGroupM === 0 ? 'Group center' : `${member.distanceFromGroupM}m behind`}</span>
           </>

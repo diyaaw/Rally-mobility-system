@@ -11,11 +11,12 @@ import GroupHealthCard from '@/components/dashboard/GroupHealthCard';
 import LiveMap from '@/components/map/LiveMap';
 import SOSBanner from '@/components/dashboard/SOSBanner';
 import { ShieldCheck, AlertTriangle } from 'lucide-react';
+import { useLocation } from '@/hooks/useLocation';
 
 export default function DashboardPage() {
   const { group, loading, service } = useGroup();
   const [tripStarted, setTripStarted] = useState(false);
-  const isTracking = false; // LocationStatus component manages its own location tracking
+  const { location, isTracking, gpsStatus } = useLocation(true);
 
   const currentMember = group?.members.find((m) => m.isCurrentUser);
 
@@ -59,7 +60,7 @@ export default function DashboardPage() {
   if (!isTripActive) {
     return (
       <div className="min-h-screen flex flex-col">
-        <Topbar group={group} gpsState={isTracking ? 'active' : 'off'} />
+        <Topbar group={group} />
         {group.activeSOS && group.activeSOS.length > 0 && (
           <div className="p-4 md:px-8 pb-0">
             <SOSBanner
@@ -88,7 +89,7 @@ export default function DashboardPage() {
   // STATE 3 — Active trip
   return (
     <div className="min-h-screen flex flex-col h-screen overflow-hidden">
-      <Topbar group={group} gpsState={isTracking ? 'active' : 'off'} />
+      <Topbar group={group} />
       {group.activeSOS && group.activeSOS.length > 0 && (
         <div className="p-4 md:px-6 pb-0">
           <SOSBanner

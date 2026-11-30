@@ -16,7 +16,8 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from app.core.security import InvalidTokenError, decode_supabase_jwt
-from app.models.enums import MemberRole, MemberStatus, TripStatus
+from app.models.enums import GroupStatus, MemberRole, MemberStatus, TripStatus
+from app.models.group import Group
 from app.models.group_member import GroupMember
 from app.services import trip_service
 
@@ -83,3 +84,25 @@ async def authorize_connection(db: Session, trip_id: uuid.UUID, user_id: uuid.UU
     its group, and the trip is currently ACTIVE. Wrapped in a threadpool
     so the sync DB session never blocks the event loop."""
     return await run_in_threadpool(_load_trip_and_membership, db, trip_id, user_id)
+
+
+def _load_group_and_membership(db: Session, group_id: uuid.UUID, user_id: uuid.UUID) -> TripConnectionContext:
+    group = db.scalars(select(Group).where(Group.id == group_id)).first()
+    if not group:
+        raise WebSocketAuthError("TRIP_NOT_FOUND", "Group not found.")
+
+    member = db.scalars(
+        select(GroupMember).where(GroupMember.group_id == group_id, GroupMember.user_id == user_id)
+    ).first()
+    if not member or member.status != MemberStatus.ACTIVE:
+        raise WebSocketAuthError("NOT_A_MEMBER", "You are not an active member of this group.")
+
+    if group.status != GroupStatus.ACTIVE:
+        raise WebSocketAuthError("TRIP_NOT_ACTIVE", "This group is not currently active.")
+
+    return TripConnectionContext(user_id=user_id, trip_id=group_id, group_id=group_id, role=member.role)
+
+
+async def authorize_group_connection(db: Session, group_id: uuid.UUID, user_id: uuid.UUID) -> TripConnectionContext:
+    """Connect-time check for group-level WebSocket (before or without an active trip)."""
+    return await run_in_threadpool(_load_group_and_membership, db, group_id, user_id)

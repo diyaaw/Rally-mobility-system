@@ -122,6 +122,31 @@ function MapContent({
   });
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('DISCONNECTED');
 
+  // Sync member coordinates from group.members whenever group updates (e.g. reconnect/refresh/initial load)
+  useEffect(() => {
+    if (!group?.members) return;
+    setLivePositions((prev) => {
+      let changed = false;
+      const next = new Map(prev);
+      for (const m of group.members) {
+        if (m.lat && m.lng && (m.lat !== 0 || m.lng !== 0)) {
+          const existing = next.get(m.id);
+          if (!existing || existing.lat !== m.lat || existing.lng !== m.lng) {
+            next.set(m.id, {
+              lat: m.lat,
+              lng: m.lng,
+              speedKmh: m.speedKmh,
+              headingDeg: m.headingDeg,
+              updatedAt: existing?.updatedAt ?? Date.now(),
+            });
+            changed = true;
+          }
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [group?.members]);
+
   useEffect(() => {
     const unsubStatus = rallyGroupService.subscribeConnectionStatus((status) => {
       setConnectionStatus(status);

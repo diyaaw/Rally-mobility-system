@@ -6,43 +6,50 @@ import { groupService } from '@/lib/group/groupService';
 import { useEffect, useRef } from 'react';
 
 export default function LocationStatus() {
-  const { location, isTracking, error, permissionState, startTracking, stopTracking } = useLocation();
-  const lastPosRef = useRef<string>('');
-
-  // Wire GPS to backend group service
-  useEffect(() => {
-    if (location && isTracking) {
-      const posKey = `${location.latitude}:${location.longitude}:${location.speed}:${location.heading}`;
-      if (lastPosRef.current === posKey) return;
-      lastPosRef.current = posKey;
-      groupService.updateMyPosition(
-        location.latitude,
-        location.longitude,
-        location.speed,
-        location.heading,
-        location.accuracy
-      );
-    }
-  }, [location, isTracking]);
+  const { location, isTracking, gpsStatus, error, permissionState, startTracking, stopTracking } = useLocation();
 
   const quality = getLocationQuality(location?.accuracy);
+
+  const sharingLabel = isTracking
+    ? location
+      ? 'Sharing Active'
+      : 'Acquiring GPS…'
+    : 'Sharing Inactive';
+
+  const gpsLabel =
+    gpsStatus === 'enabled'
+      ? 'GPS Enabled'
+      : gpsStatus === 'permission_denied'
+        ? 'Permission Denied'
+        : gpsStatus === 'unavailable'
+          ? 'GPS Unavailable'
+          : gpsStatus === 'timeout'
+            ? 'GPS Timeout'
+            : gpsStatus === 'unsupported'
+              ? 'Unsupported'
+              : gpsStatus === 'checking'
+                ? 'Checking GPS…'
+                : 'GPS Disabled';
 
   return (
     <div className="rounded-2xl border border-border bg-card p-5 space-y-4">
       <div className="flex items-center justify-between">
         <p className="text-[10px] font-bold text-muted-foreground/60 tracking-[0.15em]">LOCATION</p>
-        <div className="flex items-center gap-1.5 text-xs font-semibold">
-          {isTracking ? (
-            <>
-              <div className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-              <span className="text-emerald-400">Tracking</span>
-            </>
-          ) : (
-            <>
-              <div className="w-1.5 h-1.5 rounded-full bg-muted-foreground" />
-              <span className="text-muted-foreground">Not Tracking</span>
-            </>
-          )}
+        <div className="flex items-center gap-3 text-xs font-semibold">
+          <span className="text-muted-foreground">{gpsLabel}</span>
+          <div className="flex items-center gap-1.5">
+            {isTracking ? (
+              <>
+                <div className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                <span className="text-emerald-400">{sharingLabel}</span>
+              </>
+            ) : (
+              <>
+                <div className="w-1.5 h-1.5 rounded-full bg-muted-foreground" />
+                <span className="text-muted-foreground">{sharingLabel}</span>
+              </>
+            )}
+          </div>
         </div>
       </div>
 

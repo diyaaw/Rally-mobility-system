@@ -56,23 +56,37 @@ async def submit_location_endpoint(
     try:
         from app.core.redis import get_redis
         from app.services import live_state_service, presence_service
+        from app.websocket.manager import publish_event
+        from app.websocket.schemas import build_location_update_event
         try:
             redis = get_redis()
         except RuntimeError:
             redis = None
+        recorded_at_iso = recorded.recorded_at.isoformat() if hasattr(recorded.recorded_at, "isoformat") else str(recorded.recorded_at)
         if redis is not None:
             await live_state_service.set_live_location(
                 redis,
                 trip.id,
                 uid,
-                data.latitude,
-                data.longitude,
-                data.accuracy,
-                data.speed,
-                data.heading,
-                recorded.recorded_at,
+                latitude=recorded.latitude,
+                longitude=recorded.longitude,
+                accuracy=recorded.accuracy,
+                speed=recorded.speed,
+                heading=recorded.heading,
+                recorded_at=recorded_at_iso,
+                updated_at=recorded_at_iso,
             )
         await presence_service.mark_online(redis, trip.id, uid)
+        event = build_location_update_event(
+            user_id=uid,
+            latitude=recorded.latitude,
+            longitude=recorded.longitude,
+            accuracy=recorded.accuracy,
+            speed=recorded.speed,
+            heading=recorded.heading,
+            recorded_at=recorded_at_iso,
+        )
+        await publish_event(redis, str(trip.id), event, exclude_user_id=str(uid))
     except Exception:
         pass
     return recorded

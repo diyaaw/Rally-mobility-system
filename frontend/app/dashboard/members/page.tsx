@@ -10,9 +10,11 @@ import TransferLeadershipModal from '@/components/dashboard/TransferLeadershipMo
 import { groupService } from '@/lib/group/groupService';
 import type { Member, Group } from '@/lib/mock/types';
 import { supabase } from '@/lib/supabase';
+import { useLocation } from '@/hooks/useLocation';
 
 function MembersContent({ group }: { group: Group }) {
   const router = useRouter();
+  const { gpsStatus, isTracking } = useLocation(false);
   const [copied, setCopied] = useState(false);
   const [showInviteModal, setShowInviteModal] = useState(false);
   const [showRemoveModal, setShowRemoveModal] = useState<{ member: Member | null }>({ member: null });
@@ -158,19 +160,41 @@ function MembersContent({ group }: { group: Group }) {
                         </span>
                       )}
                     </p>
-                    <p className="text-xs text-muted-foreground mt-0.5 flex items-center gap-1.5">
+                    <div className="text-xs text-muted-foreground mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
                       {member.isCurrentUser && <span className="font-medium text-foreground">You ·</span>}
-                      <span className={`w-1.5 h-1.5 rounded-full ${
-                        member.status === 'offline' ? 'bg-slate-500' :
-                        member.status === 'stale' ? 'bg-yellow-400 animate-pulse' :
-                        'bg-emerald-400'
-                      }`} />
-                      <span>{
-                        member.status === 'offline' ? 'Offline' :
-                        member.status === 'stale' ? 'Stale' :
-                        'Online'
-                      }</span>
-                    </p>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className={`w-1.5 h-1.5 rounded-full ${
+                          member.online ? 'bg-emerald-400' : 'bg-slate-500'
+                        }`} />
+                        <span className={member.online ? 'text-emerald-400 font-medium' : ''}>
+                          {member.online ? 'Online' : 'Offline'}
+                        </span>
+                      </span>
+                      <span className="text-muted-foreground/40">·</span>
+                      <span className="inline-flex items-center gap-1">
+                        {(member.isCurrentUser ? isTracking : member.locationSharing) ? (
+                          <span className="text-rally-blue font-medium">Sharing Location</span>
+                        ) : (
+                          <span>Location Inactive</span>
+                        )}
+                      </span>
+                      {member.isCurrentUser && (
+                        <>
+                          <span className="text-muted-foreground/40">·</span>
+                          <span>
+                            {gpsStatus === 'enabled'
+                              ? 'GPS Enabled'
+                              : gpsStatus === 'permission_denied'
+                                ? 'GPS Permission Denied'
+                                : gpsStatus === 'unavailable'
+                                  ? 'GPS Unavailable'
+                                  : gpsStatus === 'unsupported'
+                                    ? 'GPS Unsupported'
+                                    : 'GPS Disabled'}
+                          </span>
+                        </>
+                      )}
+                    </div>
                   </div>
                 </div>
 

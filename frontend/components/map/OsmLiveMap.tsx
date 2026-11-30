@@ -178,6 +178,31 @@ export default function OsmLiveMap({
 
   const [autoRoute, setAutoRoute] = useState<{ lat: number; lng: number }[]>([]);
 
+  // Sync member coordinates from group.members whenever group updates
+  useEffect(() => {
+    if (!group?.members) return;
+    setLivePositions((prev) => {
+      let changed = false;
+      const next = new Map(prev);
+      for (const m of group.members) {
+        if (m.lat && m.lng && (m.lat !== 0 || m.lng !== 0)) {
+          const existing = next.get(m.id);
+          if (!existing || existing.lat !== m.lat || existing.lng !== m.lng) {
+            next.set(m.id, {
+              lat: m.lat,
+              lng: m.lng,
+              speedKmh: m.speedKmh,
+              headingDeg: m.headingDeg,
+              updatedAt: existing?.updatedAt ?? Date.now(),
+            });
+            changed = true;
+          }
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [group?.members]);
+
   // ── Route alternatives calculation ────────────────────────────────────────
   const effectiveRouteAlts = useMemo<RouteAlt[]>(() => {
     if (routeAlternatives && routeAlternatives.length > 0) {

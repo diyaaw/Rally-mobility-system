@@ -12,7 +12,7 @@ import logging
 import uuid
 from typing import Any, Dict, List, Optional
 
-import redis.exceptions
+from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError
 from redis.asyncio import Redis
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
@@ -156,11 +156,21 @@ async def set_live_location(
         user_id, trip_id, latitude, longitude, accuracy, speed, heading, recorded_at, updated_at
     )
     try:
+        existing_raw = await redis.get(live_location_key(trip_id, user_id))
+        if existing_raw is not None:
+            try:
+                existing = json.loads(existing_raw)
+                existing_ts = existing.get("recorded_at")
+                if existing_ts and recorded_at and existing_ts > recorded_at:
+                    # Ignore stale update that is older than the currently stored live location
+                    return
+            except Exception:
+                pass
         async with redis.pipeline(transaction=True) as pipe:
             pipe.set(live_location_key(trip_id, user_id), payload, ex=ttl)
             pipe.sadd(trip_users_key(trip_id), str(user_id))
             await pipe.execute()
-    except (redis.exceptions.TimeoutError, redis.exceptions.ConnectionError, Exception) as exc:
+    except (RedisTimeoutError, RedisConnectionError, Exception) as exc:
         logger.warning("Redis set_live_location failed for trip %s, user %s: %s", trip_id, user_id, exc)
 
 
@@ -175,7 +185,7 @@ async def get_live_location(
             raw = await redis.get(live_location_key(trip_id, user_id))
             if raw is not None:
                 return json.loads(raw)
-        except (redis.exceptions.TimeoutError, redis.exceptions.ConnectionError, Exception) as exc:
+        except (RedisTimeoutError, RedisConnectionError, Exception) as exc:
             logger.warning("Redis get_live_location failed for trip %s, user %s: %s", trip_id, user_id, exc)
 
     locations = _fetch_locations_from_db(trip_id, [user_id], db=db)
@@ -203,7 +213,7 @@ async def get_live_locations(
             for user_id, raw in zip(user_ids, values):
                 if raw is not None:
                     result[str(user_id)] = json.loads(raw)
-        except (redis.exceptions.TimeoutError, redis.exceptions.ConnectionError, Exception) as exc:
+        except (RedisTimeoutError, RedisConnectionError, Exception) as exc:
             logger.warning("Redis get_live_locations (mget) failed for trip %s: %s", trip_id, exc)
             redis_failed = True
     else:
@@ -228,7 +238,7 @@ async def get_active_user_ids(
     if redis is not None:
         try:
             return await redis.smembers(trip_users_key(trip_id))
-        except (redis.exceptions.TimeoutError, redis.exceptions.ConnectionError, Exception) as exc:
+        except (RedisTimeoutError, RedisConnectionError, Exception) as exc:
             logger.warning("Redis get_active_user_ids (smembers) failed for trip %s: %s", trip_id, exc)
 
     return _fetch_active_user_ids_from_db(trip_id, db=db)
@@ -247,5 +257,5 @@ async def clear_trip_state(redis: Optional[Redis], trip_id: uuid.UUID, user_ids:
     if keys:
         try:
             await redis.delete(*keys)
-        except (redis.exceptions.TimeoutError, redis.exceptions.ConnectionError, Exception) as exc:
+        except (RedisTimeoutError, RedisConnectionError, Exception) as exc:
             logger.warning("Redis clear_trip_state failed for trip %s: %s", trip_id, exc)

@@ -95,6 +95,7 @@ class RallyGroupService implements GroupService {
   private lastDashboard: DashboardResponse | null = null;
 
   private socket: TripSocket | null = null;
+  private socketScopeKey: string | null = null;
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
   private initPromise: Promise<void> | null = null;
   private isRefreshing = false;
@@ -732,6 +733,8 @@ class RallyGroupService implements GroupService {
 
     if (trip.status === 'ACTIVE') {
       this.connectSocket();
+    } else if (this.apiGroup) {
+      this.connectSocket();
     } else {
       this.setConnectionStatus('DISCONNECTED');
     }
@@ -740,16 +743,36 @@ class RallyGroupService implements GroupService {
   }
 
   private connectSocket(): void {
-    if (!this.apiTrip || this.apiTrip.status !== 'ACTIVE') return;
-    if (this.socket) {
+    const targetScope: 'trip' | 'group' | null =
+      this.apiTrip && this.apiTrip.status === 'ACTIVE'
+        ? 'trip'
+        : this.apiGroup
+          ? 'group'
+          : null;
+    const targetId = targetScope === 'trip' ? this.apiTrip!.id : targetScope === 'group' ? this.apiGroup!.id : null;
+    if (!targetScope || !targetId) return;
+
+    const nextKey = `${targetScope}:${targetId}`;
+    if (this.socket && this.socketScopeKey === nextKey) {
       void this.socket.connect();
       return;
     }
-    this.socket = new TripSocket(this.apiTrip.id, getCurrentAccessToken);
+
+    if (this.socket) {
+      this.socket.disconnect();
+      this.socket = null;
+      this.socketScopeKey = null;
+    }
+
+    this.socketScopeKey = nextKey;
+    this.socket = new TripSocket(targetId, getCurrentAccessToken, targetScope);
     this.socket.onMessage((message) => this.handleSocketMessage(message));
     this.socket.onStatusChange((status) => {
       this.setConnectionStatus(status);
-      if (status === 'CONNECTED') void this.refresh(true); // force re-sync after (re)connect
+      if (status === 'CONNECTED') {
+        this.rebuildGroup();
+        void this.refresh(true);
+      }
     });
     void this.socket.connect();
   }
@@ -818,6 +841,8 @@ class RallyGroupService implements GroupService {
       paused: false,
     };
     this.emit();
+    this.connectSocket();
+    this.refreshTimer = setInterval(() => void this.refresh(), REFRESH_INTERVAL_MS);
   }
 
   private handleSocketMessage(message: ServerMessage): void {
@@ -847,6 +872,14 @@ class RallyGroupService implements GroupService {
           break;
         }
         const existing = this.livePositions.get(userId);
+        const incomingIso = payload.recorded_at || payload.timestamp || new Date().toISOString();
+        if (existing?.recorded_at) {
+          const existingMs = Date.parse(existing.recorded_at);
+          const incomingMs = Date.parse(incomingIso);
+          if (Number.isFinite(existingMs) && Number.isFinite(incomingMs) && incomingMs < existingMs) {
+            break; // Ignore stale out-of-order location update
+          }
+        }
         const groupMember = this.group?.members.find((m) => m.id === userId);
         this.livePositions.set(userId, {
           user_id: userId,
@@ -857,10 +890,34 @@ class RallyGroupService implements GroupService {
           accuracy: payload.accuracy ?? null,
           speed: payload.speed ?? null,
           heading: payload.heading ?? null,
-          recorded_at: payload.recorded_at || payload.timestamp || new Date().toISOString(),
+          recorded_at: incomingIso,
           status: 'ONLINE',
         });
         this.rebuildGroup();
+        break;
+      }
+      case 'member_joined':
+        if (this.apiGroup) {
+          void groupsApi.getGroupMembers(this.apiGroup.id).then((members) => {
+            this.rebuildGroup(members);
+          }).catch(() => {});
+        }
+        break;
+      case 'member_left':
+      case 'member_removed': {
+        const leftUserId = (message as any).data?.user_id;
+        if (leftUserId && leftUserId === this.currentUserId) {
+          void this.teardown();
+          break;
+        }
+        if (leftUserId) {
+          this.livePositions.delete(leftUserId);
+        }
+        if (this.apiGroup) {
+          void groupsApi.getGroupMembers(this.apiGroup.id).then((members) => {
+            this.rebuildGroup(members);
+          }).catch(() => {});
+        }
         break;
       }
       case 'presence_update': {
@@ -980,8 +1037,25 @@ class RallyGroupService implements GroupService {
   private readonly REFRESH_MIN_INTERVAL_MS = 5000;
 
   async refresh(force: boolean = false): Promise<void> {
-    if (!this.apiGroup || !this.apiTrip) {
+    if (!this.apiGroup) {
       await this.init();
+      return;
+    }
+
+    if (!this.apiTrip) {
+      const now = Date.now();
+      if (this.isRefreshing) return;
+      if (!force && now - this.lastRefreshTime < this.REFRESH_MIN_INTERVAL_MS) return;
+      this.isRefreshing = true;
+      this.lastRefreshTime = now;
+      try {
+        const members = await groupsApi.getGroupMembers(this.apiGroup.id).catch(() => [] as ApiGroupMember[]);
+        if (members.length > 0) {
+          this.rebuildGroup(members);
+        }
+      } finally {
+        this.isRefreshing = false;
+      }
       return;
     }
 
@@ -1078,16 +1152,6 @@ class RallyGroupService implements GroupService {
       const isSocketConnected = this.connectionStatus === 'CONNECTED';
       const online = live?.status === 'ONLINE' || (isCurrent && isSocketConnected);
 
-      const status: SafetyStatus = !online
-        ? 'offline'
-        : dashboardEntry?.movement_state === 'STALE'
-          ? 'stale'
-          : alert?.severity === 'CRITICAL'
-            ? 'critical'
-            : alert
-              ? 'warning'
-              : 'safe';
-
       const prevMember = this.group?.members.find((prev) => prev.id === m.user_id);
       const lat = (live?.latitude != null && live.latitude !== 0)
         ? live.latitude
@@ -1095,6 +1159,18 @@ class RallyGroupService implements GroupService {
       const lng = (live?.longitude != null && live.longitude !== 0)
         ? live.longitude
         : (prevMember && prevMember.lng !== 0 ? prevMember.lng : ((m as any).longitude ?? 0));
+
+      const locationSharing = Boolean((lat !== 0 || lng !== 0) && (live?.recorded_at || prevMember?.locationSharing));
+
+      const status: SafetyStatus = !online
+        ? 'offline'
+        : alert?.severity === 'CRITICAL'
+          ? 'critical'
+          : alert
+            ? 'warning'
+            : (locationSharing && dashboardEntry?.movement_state === 'STALE')
+              ? 'stale'
+              : 'safe';
 
       const lastSeen = live?.recorded_at
         ? relativeTime(live.recorded_at)
@@ -1106,6 +1182,7 @@ class RallyGroupService implements GroupService {
         role: m.role === 'LEADER' ? 'Leader' : 'Member',
         isCurrentUser: isCurrent,
         online,
+        locationSharing,
         status,
         arrivalStatus: (m as any).arrival_status ?? 'NOT_ARRIVED',
         lat,
@@ -1252,6 +1329,7 @@ class RallyGroupService implements GroupService {
   private async teardownSocketAndTimer(): Promise<void> {
     this.socket?.disconnect();
     this.socket = null;
+    this.socketScopeKey = null;
     if (this.refreshTimer) clearInterval(this.refreshTimer);
     this.refreshTimer = null;
     this.setConnectionStatus('DISCONNECTED');

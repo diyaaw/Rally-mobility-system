@@ -27,16 +27,13 @@ const formatDuration = (min: number) => {
 function TripContent({ group }: { group: Group }) {
   const router = useRouter();
   const { user } = useAuth();
-  const { location, isTracking, error: locError, startTracking, stopTracking } = useLocation();
+  const { location, isTracking, gpsStatus, error: locError, errorType, startTracking, stopTracking } = useLocation();
   const tripId = (groupService as any).getTripId?.() || group.id;
   useOfflineSync(tripId);
 
   // Auto-start GPS tracking as soon as the trip page mounts
   useEffect(() => {
     startTracking();
-    return () => {
-      stopTracking();
-    };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -102,12 +99,16 @@ function TripContent({ group }: { group: Group }) {
   const elapsedMin = Math.round((Date.now() - (group.trip?.startedAt ?? Date.now())) / 60000) || 0;
   
   const renderGpsState = () => {
-    if (locError) return { text: 'GPS Unavailable', color: 'text-red-400', dot: 'bg-red-400' };
+    if (errorType === 'permission_denied') return { text: 'Permission Denied', color: 'text-red-400', dot: 'bg-red-400' };
+    if (errorType === 'unsupported') return { text: 'GPS Unsupported', color: 'text-red-400', dot: 'bg-red-400' };
+    if (errorType === 'position_unavailable' || gpsStatus === 'unavailable') return { text: 'Location Unavailable', color: 'text-red-400', dot: 'bg-red-400' };
+    if (errorType === 'timeout' || gpsStatus === 'timeout') return { text: 'Acquiring GPS…', color: 'text-yellow-400', dot: 'bg-yellow-400 animate-pulse' };
     if (isTracking && location) {
       if (location.accuracy > 50) return { text: 'Poor Accuracy', color: 'text-orange-400', dot: 'bg-orange-400' };
       return { text: 'Tracking', color: 'text-emerald-400', dot: 'bg-emerald-400' };
     }
     if (isTracking && !location) return { text: 'Waiting for GPS', color: 'text-yellow-400', dot: 'bg-yellow-400 animate-pulse' };
+    if (gpsStatus === 'enabled') return { text: 'GPS Enabled (Sharing Paused)', color: 'text-muted-foreground', dot: 'bg-emerald-400/60' };
     return { text: 'GPS Off', color: 'text-muted-foreground', dot: 'bg-muted-foreground' };
   };
 
@@ -115,7 +116,7 @@ function TripContent({ group }: { group: Group }) {
 
   return (
     <div className="min-h-screen flex flex-col h-screen overflow-hidden bg-background">
-      <Topbar group={group} gpsState={isTracking ? (location ? 'active' : 'waiting') : (locError ? 'unavailable' : 'off')} />
+      <Topbar group={group} />
 
       <div className="flex-1 p-4 md:p-6 flex flex-col gap-5 overflow-y-auto">
         
@@ -162,8 +163,16 @@ function TripContent({ group }: { group: Group }) {
               <div className="absolute top-4 left-4 right-4 z-[1000] p-4 rounded-xl border border-red-500/30 bg-red-500/90 backdrop-blur-sm text-white shadow-lg flex items-start gap-3">
                 <AlertTriangle className="w-5 h-5 shrink-0" />
                 <div className="text-sm">
-                  <p className="font-semibold mb-1">Location access denied</p>
-                  <p className="opacity-90">Location access is required for live tracking. Enable location access in your browser settings.</p>
+                  <p className="font-semibold mb-1">
+                    {errorType === 'permission_denied'
+                      ? 'Location access denied'
+                      : errorType === 'timeout'
+                        ? 'Location request timed out'
+                        : errorType === 'unsupported'
+                          ? 'Geolocation unsupported'
+                          : 'Location unavailable'}
+                  </p>
+                  <p className="opacity-90">{locError}</p>
                 </div>
               </div>
             )}

@@ -36,13 +36,14 @@ from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.redis import get_redis
 from app.services import presence_service
-from app.websocket.auth import WebSocketAuthError, authenticate_token, authorize_connection
+from app.websocket.auth import WebSocketAuthError, authenticate_token, authorize_connection, authorize_group_connection
 from app.websocket.handlers import (
     RateLimiter,
     TripActiveFlag,
     WindowRateLimiter,
     build_trip_state_snapshot,
     handle_client_message,
+    handle_group_client_message,
 )
 from app.websocket.manager import manager, publish_event
 from app.websocket.schemas import PresenceStatus, build_error, build_presence_update, build_trip_ended
@@ -219,3 +220,105 @@ async def _cleanup_ws_connection(redis, trip_id_str: str, user_id_str: str, ctx,
             )
         except Exception:
             logger.exception("Failed to publish OFFLINE presence for trip %s", trip_id_str)
+
+
+@router.websocket("/ws/groups/{group_id}")
+async def group_websocket(websocket: WebSocket, group_id: uuid.UUID) -> None:
+    """Group-level live presence and location sharing WebSocket (works even
+    before a trip is created or started)."""
+    await websocket.accept()
+
+    try:
+        redis = get_redis()
+    except RuntimeError:
+        redis = None
+
+    token = websocket.query_params.get("token")
+    try:
+        user_id_str = authenticate_token(token)
+    except WebSocketAuthError as exc:
+        await websocket.send_json(build_error(exc.code, exc.message))
+        await websocket.close(code=_AUTH_ERROR_CLOSE_CODES.get(exc.code, _CLOSE_UNAUTHORIZED))
+        return
+
+    if SessionLocal is None:
+        await websocket.send_json(build_error("INTERNAL_ERROR", "Service is temporarily unavailable."))
+        await websocket.close(code=_CLOSE_SERVER_ERROR)
+        return
+
+    user_id = uuid.UUID(user_id_str)
+    connected_to_manager = False
+    scope_str = f"group:{group_id}"
+    init_db = SessionLocal()
+    try:
+        try:
+            ctx = await authorize_group_connection(init_db, group_id, user_id)
+        except WebSocketAuthError as exc:
+            await websocket.send_json(build_error(exc.code, exc.message))
+            await websocket.close(code=_AUTH_ERROR_CLOSE_CODES.get(exc.code, _CLOSE_FORBIDDEN))
+            return
+
+        user_id_str = str(ctx.user_id)
+        if manager.connection_count(scope_str, user_id_str) >= settings.MAX_WS_CONNECTIONS_PER_USER:
+            await websocket.send_json(
+                build_error("RATE_LIMITED", "Too many live-tracking connections for this group already open.")
+            )
+            await websocket.close(code=_CLOSE_TOO_MANY_CONNECTIONS)
+            return
+
+        is_first_connection = await manager.connect(redis, scope_str, user_id_str, websocket)
+        connected_to_manager = True
+        metrics.set_gauge("websocket_active_connections", manager.total_connection_count())
+        metrics.increment("websocket_connections_total")
+
+        try:
+            await presence_service.mark_online(redis, ctx.group_id, ctx.user_id)
+            if is_first_connection:
+                await publish_event(
+                    redis, scope_str, build_presence_update(ctx.user_id, PresenceStatus.ONLINE)
+                )
+            snapshot = await build_trip_state_snapshot(init_db, redis, ctx)
+            await websocket.send_json(snapshot)
+        except WebSocketDisconnect:
+            await _cleanup_ws_connection(redis, scope_str, user_id_str, ctx, websocket)
+            return
+        except Exception:
+            logger.exception("Unhandled error initializing group %s WebSocket for user %s", scope_str, user_id_str)
+            await _cleanup_ws_connection(redis, scope_str, user_id_str, ctx, websocket)
+            return
+    finally:
+        init_db.close()
+
+    if not connected_to_manager:
+        return
+
+    try:
+        rate_limiter = RateLimiter(max_per_second=settings.MAX_LOCATION_UPDATES_PER_SECOND)
+        general_rate_limiter = WindowRateLimiter(max_per_second=int(settings.WEBSOCKET_MESSAGES_PER_SECOND))
+        consecutive_rate_limited = 0
+
+        while True:
+            raw = await websocket.receive_text()
+            response = await handle_group_client_message(
+                raw=raw,
+                redis=redis,
+                ctx=ctx,
+                scope_id=scope_str,
+                rate_limiter=rate_limiter,
+                general_rate_limiter=general_rate_limiter,
+            )
+            await websocket.send_json(response)
+
+            if response.get("type") == "error" and response.get("data", {}).get("code") == "RATE_LIMITED":
+                consecutive_rate_limited += 1
+                if consecutive_rate_limited >= settings.WEBSOCKET_FLOOD_DISCONNECT_THRESHOLD:
+                    await websocket.close(code=_CLOSE_FLOODING)
+                    return
+            else:
+                consecutive_rate_limited = 0
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        logger.exception("Unhandled error on group %s WebSocket for user %s", scope_str, user_id_str)
+    finally:
+        await _cleanup_ws_connection(redis, scope_str, user_id_str, ctx, websocket)

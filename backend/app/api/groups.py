@@ -2,7 +2,9 @@ import uuid
 from typing import List
 
 from fastapi import APIRouter, Depends, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.core.config import settings
 from app.core.database import get_db
@@ -54,13 +56,66 @@ def create_group_endpoint(
     return group_service.create_group(db, uuid.UUID(user_id), group_data)
 
 
+async def _broadcast_membership_event(
+    db: Session,
+    group_id: uuid.UUID,
+    event_type: str,
+    user_id: uuid.UUID,
+    disconnect_user: bool = False,
+) -> None:
+    """Broadcasts member_joined / member_left / member_removed to both the
+    group WebSocket channel and any active trip WebSocket channel. When
+    `disconnect_user` is True, also clears presence and closes the user's
+    sockets immediately."""
+    try:
+        from app.core.redis import get_redis
+        from app.models.enums import TripStatus
+        from app.models.trip import Trip
+        from app.services import presence_service
+        from app.websocket.manager import manager, publish_event
+
+        try:
+            redis = get_redis()
+        except RuntimeError:
+            redis = None
+
+        active_trip_ids = [
+            t.id
+            for t in db.scalars(
+                select(Trip).where(Trip.group_id == group_id, Trip.status == TripStatus.ACTIVE)
+            ).all()
+        ]
+        scopes = [f"group:{group_id}"] + [str(tid) for tid in active_trip_ids]
+
+        if disconnect_user:
+            for tid in [group_id] + active_trip_ids:
+                try:
+                    await presence_service.clear_presence(redis, tid, user_id)
+                except Exception:
+                    pass
+            for scope in scopes:
+                await manager.close_user_connections(scope, user_id)
+
+        payload = {
+            "type": event_type,
+            "data": {
+                "group_id": str(group_id),
+                "user_id": str(user_id),
+            },
+        }
+        for scope in scopes:
+            await publish_event(redis, scope, payload)
+    except Exception:
+        pass
+
+
 @router.post(
     "/join",
     response_model=GroupResponse,
     status_code=status.HTTP_200_OK,
     dependencies=[Depends(rate_limit_by_user("join_group", lambda: settings.JOIN_GROUP_RATE_LIMIT_PER_MINUTE))],
 )
-def join_group_endpoint(
+async def join_group_endpoint(
     join_data: GroupJoin,
     user_id: str = Depends(get_current_user_id),
     db: Session = Depends(get_db),
@@ -73,7 +128,10 @@ def join_group_endpoint(
     "cannot join this group" 403 as an inactive group, rather than a
     message that confirms they were specifically removed — see
     group_service.join_group."""
-    return group_service.join_group(db, uuid.UUID(user_id), join_data.join_code)
+    uid = uuid.UUID(user_id)
+    group = await run_in_threadpool(group_service.join_group, db, uid, join_data.join_code)
+    await _broadcast_membership_event(db, group.id, "member_joined", uid)
+    return group
 
 
 @router.get("", response_model=List[GroupListItem])
@@ -108,24 +166,26 @@ def get_group_members_endpoint(
 
 
 @router.post("/{group_id}/leave", status_code=status.HTTP_204_NO_CONTENT)
-def leave_group_endpoint(
+async def leave_group_endpoint(
     group_id: uuid.UUID,
     member: GroupMember = Depends(require_group_member),
     db: Session = Depends(get_db),
 ):
     """Leave the group. Leader must transfer leadership first."""
-    group_service.leave_group(db, group_id, member.user_id)
+    await run_in_threadpool(group_service.leave_group, db, group_id, member.user_id)
+    await _broadcast_membership_event(db, group_id, "member_left", member.user_id, disconnect_user=True)
 
 
 @router.delete("/{group_id}/members/{target_user_id}", status_code=status.HTTP_204_NO_CONTENT)
-def remove_member_endpoint(
+async def remove_member_endpoint(
     group_id: uuid.UUID,
     target_user_id: uuid.UUID,
     leader: GroupMember = Depends(require_group_leader),
     db: Session = Depends(get_db),
 ):
     """Remove a member from the group. Must be the leader."""
-    group_service.remove_member(db, group_id, target_user_id, leader.user_id)
+    await run_in_threadpool(group_service.remove_member, db, group_id, target_user_id, leader.user_id)
+    await _broadcast_membership_event(db, group_id, "member_removed", target_user_id, disconnect_user=True)
 
 
 @router.patch("/{group_id}/destination", response_model=GroupResponse)

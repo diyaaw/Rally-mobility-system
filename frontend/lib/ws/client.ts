@@ -22,8 +22,11 @@ const HEARTBEAT_INTERVAL_MS = 25000;
 type Listener = (message: ServerMessage) => void;
 type StatusListener = (status: ConnectionStatus) => void;
 
+export type SocketScope = 'trip' | 'group';
+
 export class TripSocket {
-  private tripId: string;
+  private scopeId: string;
+  private scope: SocketScope;
   private getToken: () => Promise<string | null>;
   private ws: WebSocket | null = null;
   private status: ConnectionStatus = 'DISCONNECTED';
@@ -34,8 +37,9 @@ export class TripSocket {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private intentionallyClosed = false;
 
-  constructor(tripId: string, getToken: () => Promise<string | null>) {
-    this.tripId = tripId;
+  constructor(scopeId: string, getToken: () => Promise<string | null>, scope: SocketScope = 'trip') {
+    this.scopeId = scopeId;
+    this.scope = scope;
     this.getToken = getToken;
   }
 
@@ -54,6 +58,9 @@ export class TripSocket {
   }
 
   async connect(): Promise<void> {
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
     this.intentionallyClosed = false;
     await this.open();
   }
@@ -89,7 +96,8 @@ export class TripSocket {
       return;
     }
 
-    const url = `${env.wsUrl}/api/v1/ws/trips/${this.tripId}?token=${encodeURIComponent(token)}`;
+    const path = this.scope === 'group' ? `/api/v1/ws/groups/${this.scopeId}` : `/api/v1/ws/trips/${this.scopeId}`;
+    const url = `${env.wsUrl}${path}?token=${encodeURIComponent(token)}`;
     const ws = new WebSocket(url);
     this.ws = ws;
 

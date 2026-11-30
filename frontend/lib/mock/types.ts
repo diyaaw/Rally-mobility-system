@@ -6,6 +6,7 @@ export interface Member {
   role: 'Leader' | 'Member';
   isCurrentUser: boolean;
   online: boolean;
+  locationSharing?: boolean;
   status: SafetyStatus;
   arrivalStatus?: 'NOT_ARRIVED' | 'ARRIVED' | 'READY';
   lat: number;

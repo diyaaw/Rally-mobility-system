@@ -328,13 +328,20 @@ async def build_trip_state_snapshot(db: Session, redis: Redis, ctx: TripConnecti
 
     try:
         locations = await live_state_service.get_live_locations(redis, ctx.trip_id, user_ids, db=db)
-        online_status = await presence_service.get_online_status(redis, ctx.trip_id, user_ids)
     except Exception:
         logger.warning(
-            "Redis unavailable building trip state snapshot for trip %s — returning empty live state",
+            "Redis unavailable fetching live locations for trip %s — returning empty locations",
             ctx.trip_id,
         )
         locations = {}
+
+    try:
+        online_status = await presence_service.get_online_status(redis, ctx.trip_id, user_ids)
+    except Exception:
+        logger.warning(
+            "Redis unavailable fetching presence for trip %s — falling back to local connections",
+            ctx.trip_id,
+        )
         online_status = {}
 
     snapshot = []
@@ -357,4 +364,90 @@ async def build_trip_state_snapshot(db: Session, redis: Redis, ctx: TripConnecti
         )
 
     return build_trip_state(ctx.trip_id, snapshot)
+
+
+async def handle_group_client_message(
+    *,
+    raw: str,
+    redis: Optional[Redis],
+    ctx: TripConnectionContext,
+    scope_id: str,
+    rate_limiter: RateLimiter,
+    general_rate_limiter: Optional[WindowRateLimiter] = None,
+) -> dict:
+    """Group-level WebSocket message handler (presence + live location sharing
+    even before a trip is created/started). Stores live locations in Redis
+    under ctx.group_id and broadcasts to `scope_id`."""
+    if len(raw.encode("utf-8")) > settings.WS_MAX_MESSAGE_BYTES:
+        return build_error(ErrorCode.INVALID_MESSAGE, "Message too large.")
+
+    if general_rate_limiter is not None and not general_rate_limiter.allow():
+        return build_error(ErrorCode.RATE_LIMITED, "Sending messages too fast — please slow down.")
+
+    try:
+        payload = json.loads(raw)
+    except Exception:
+        return build_error(ErrorCode.INVALID_MESSAGE, "Message must be valid JSON with a 'type' field.")
+
+    if not isinstance(payload, dict):
+        return build_error(ErrorCode.INVALID_MESSAGE, "Message must be valid JSON with a 'type' field.")
+
+    if "type" not in payload and "latitude" in payload and "longitude" in payload:
+        payload = {"type": "location_update", "data": payload}
+    elif payload.get("type") == "location_update" and ("data" not in payload or not payload["data"]):
+        payload["data"] = {k: v for k, v in payload.items() if k != "type"}
+
+    try:
+        envelope = ClientEnvelope.model_validate(payload)
+    except Exception:
+        return build_error(ErrorCode.INVALID_MESSAGE, "Message must be valid JSON with a 'type' field.")
+
+    if envelope.type == "heartbeat":
+        await presence_service.mark_online(redis, ctx.group_id, ctx.user_id)
+        return build_heartbeat_ack()
+
+    if envelope.type == "location_update":
+        if not rate_limiter.allow():
+            return build_error(ErrorCode.RATE_LIMITED, "Sending location updates too fast — please slow down.")
+        try:
+            data = LocationCreate.model_validate(envelope.data or {})
+        except ValidationError:
+            return build_error(ErrorCode.INVALID_LOCATION, "Invalid GPS coordinates.")
+
+        now = datetime.now(timezone.utc)
+        recorded_at = data.recorded_at or now
+        if recorded_at.tzinfo is None:
+            recorded_at = recorded_at.replace(tzinfo=timezone.utc)
+        recorded_at_iso = recorded_at.astimezone(timezone.utc).isoformat()
+
+        try:
+            await live_state_service.set_live_location(
+                redis,
+                ctx.group_id,
+                ctx.user_id,
+                latitude=data.latitude,
+                longitude=data.longitude,
+                accuracy=data.accuracy,
+                speed=data.speed,
+                heading=data.heading,
+                recorded_at=recorded_at_iso,
+                updated_at=recorded_at_iso,
+            )
+            await presence_service.mark_online(redis, ctx.group_id, ctx.user_id)
+            event = build_location_update_event(
+                user_id=ctx.user_id,
+                latitude=data.latitude,
+                longitude=data.longitude,
+                accuracy=data.accuracy,
+                speed=data.speed,
+                heading=data.heading,
+                recorded_at=recorded_at_iso,
+            )
+            await publish_event(redis, scope_id, event, exclude_user_id=str(ctx.user_id))
+        except Exception:
+            logger.exception("Group live state update / broadcast failed for group %s", ctx.group_id)
+
+        return build_location_ack(recorded_at=recorded_at_iso, accepted=True)
+
+    return build_error(ErrorCode.INVALID_MESSAGE, f"Unknown message type: {envelope.type!r}")
 

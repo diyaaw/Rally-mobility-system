@@ -118,6 +118,27 @@ class ConnectionManager:
         connections = self._connections.get(self._s(trip_id), {}).get(self._s(user_id), set())
         await self._send_to_many(connections, message)
 
+    async def close_user_connections(self, scope_id: Any, user_id: Any, code: int = 4403) -> None:
+        """Close all WebSocket connections for a user on a given trip/group scope
+        (e.g. when they leave or are removed from the group)."""
+        scope_str = self._s(scope_id)
+        user_str = self._s(user_id)
+        async with self._lock:
+            trip_conns = self._connections.get(scope_str)
+            if not trip_conns:
+                return
+            conns = list(trip_conns.pop(user_str, set()))
+            if not trip_conns:
+                self._connections.pop(scope_str, None)
+                task = self._subscriber_tasks.pop(scope_str, None)
+                if task is not None:
+                    task.cancel()
+        for ws in conns:
+            try:
+                await ws.close(code=code)
+            except Exception:
+                pass
+
     async def broadcast_to_trip(
         self,
         trip_id: Any,
