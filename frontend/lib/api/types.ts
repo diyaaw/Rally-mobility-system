@@ -87,6 +87,83 @@ export interface ApiGroupMember {
   last_seen?: string | null;
 }
 
+// ---- AI Meetup Recommendations -----------------------------------------
+
+export interface MemberLocationStatus {
+  user_id: string;
+  name: string;
+  role: string;
+  status: 'VALID' | 'MISSING' | 'STALE' | 'INACCURATE';
+  latitude?: number | null;
+  longitude?: number | null;
+  accuracy?: number | null;
+  recorded_at?: string | null;
+  age_seconds?: number | null;
+}
+
+export interface MeetupMemberTravel {
+  user_id: string;
+  name: string;
+  distance_meters: number;
+  duration_seconds: number;
+  route_source: 'osrm' | 'estimated';
+}
+
+export interface MeetupCandidateRecommendation {
+  id: string;
+  name: string;
+  address: string;
+  landmark?: string | null;
+  category: string;
+  latitude: number;
+  longitude: number;
+  safety_score: number;
+  accessibility_score: number;
+  suitability_score: number;
+  is_best: boolean;
+  total_travel_time_seconds: number;
+  max_travel_time_seconds: number;
+  total_distance_meters: number;
+  member_travel: MeetupMemberTravel[];
+  ai_explanation: string;
+}
+
+export interface MeetupRecommendationResponse {
+  status: 'READY' | 'WAITING_FOR_LOCATIONS' | 'NO_SUITABLE_LOCATION';
+  group_id: string;
+  total_active_members: number;
+  ready_members_count: number;
+  missing_members_count: number;
+  missing_members: MemberLocationStatus[];
+  member_locations: MemberLocationStatus[];
+  recommendations: MeetupCandidateRecommendation[];
+  message: string;
+  generated_at: string;
+}
+
+export interface MeetupConfirmRequest {
+  name: string;
+  address?: string | null;
+  latitude: number;
+  longitude: number;
+  trip_id?: string | null;
+  ai_explanation?: string | null;
+  is_manual?: boolean;
+}
+
+export interface MeetupConfirmResponse {
+  meetup_id?: string | null;
+  group_id: string;
+  trip_id?: string | null;
+  meetup_name: string;
+  address?: string | null;
+  latitude: number;
+  longitude: number;
+  confirmed: boolean;
+  already_confirmed: boolean;
+  session_status: string;
+}
+
 // ---- Trips ------------------------------------------------------------
 
 export type TripStatus = 'CREATED' | 'ACTIVE' | 'COMPLETED' | 'CANCELLED';

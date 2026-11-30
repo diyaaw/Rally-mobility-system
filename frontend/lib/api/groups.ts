@@ -1,5 +1,15 @@
 import { api } from './client';
-import type { ApiDestinationSuggestion, ApiGroup, ApiGroupListItem, ApiGroupMember, ArrivalStatus, JourneyMode } from './types';
+import type {
+  ApiDestinationSuggestion,
+  ApiGroup,
+  ApiGroupListItem,
+  ApiGroupMember,
+  ArrivalStatus,
+  JourneyMode,
+  MeetupConfirmRequest,
+  MeetupConfirmResponse,
+  MeetupRecommendationResponse,
+} from './types';
 
 export function listMyGroups(): Promise<ApiGroupListItem[]> {
   return api.get<ApiGroupListItem[]>('/groups');
@@ -86,5 +96,17 @@ export function approveSuggestion(groupId: string, suggestionId: string): Promis
 
 export function rejectSuggestion(groupId: string, suggestionId: string, reason: string): Promise<ApiDestinationSuggestion> {
   return api.post<ApiDestinationSuggestion>(`/groups/${groupId}/suggestions/${suggestionId}/reject`, { reason });
+}
+
+export function getMeetupRecommendations(groupId: string): Promise<MeetupRecommendationResponse> {
+  return api.get<MeetupRecommendationResponse>(`/groups/${groupId}/meetup/recommendations`);
+}
+
+export function confirmMeetup(groupId: string, payload: MeetupConfirmRequest): Promise<MeetupConfirmResponse> {
+  return api.post<MeetupConfirmResponse>(`/groups/${groupId}/meetup/confirm`, payload);
+}
+
+export function cancelMeetupCreation(groupId: string): Promise<{ status: string; group_id: string }> {
+  return api.post<{ status: string; group_id: string }>(`/groups/${groupId}/meetup/cancel`);
 }
 

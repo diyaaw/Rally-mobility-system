@@ -1033,13 +1033,31 @@ class RallyGroupService implements GroupService {
           }
         }
         break;
-      case 'trip_started':
+      case 'trip_started': {
+        const startedTripId = (message as any).data?.trip_id;
         if (this.apiTrip) {
           this.apiTrip = { ...this.apiTrip, status: 'ACTIVE' };
+          this.connectSocket();
+          void this.refresh(true);
+        } else if (startedTripId) {
+          void tripsApi.getTrip(startedTripId).then((t) => {
+            this.apiTrip = t;
+            this.connectSocket();
+            void this.refresh(true);
+          }).catch(() => {
+            void this.refresh(true);
+          });
+        } else if (this.apiGroup) {
+          void this.findRelevantTrip(this.apiGroup.id).then((t) => {
+            if (t) {
+              this.apiTrip = t;
+              this.connectSocket();
+            }
+            void this.refresh(true);
+          }).catch(() => {});
         }
-        this.connectSocket();
-        void this.refresh(true);
         break;
+      }
       case 'route_selected':
       case 'route_created':
         this.routeLoadedForTrip = null;
@@ -1058,6 +1076,20 @@ class RallyGroupService implements GroupService {
         void this.refresh(true);
         break;
       case 'meetup_updated':
+        if (this.group && (message as any).data) {
+          const d = (message as any).data;
+          this.group = {
+            ...this.group,
+            journeyMode: 'MEETUP_FIRST',
+            sessionStatus: 'MEETUP',
+            meetupName: d.meetup_name ?? this.group.meetupName,
+            meetupLat: d.latitude ?? this.group.meetupLat,
+            meetupLng: d.longitude ?? this.group.meetupLng,
+          };
+          this.emit();
+        }
+        void this.refresh(true);
+        break;
       case 'readiness_updated':
         void this.refresh(true);
         break;
@@ -1265,6 +1297,8 @@ class RallyGroupService implements GroupService {
       journeyMode: (this.apiGroup?.journey_mode as any) ?? this.group?.journeyMode ?? 'DIRECT_DESTINATION',
       sessionStatus: (this.apiGroup?.session_status as any) ?? this.group?.sessionStatus ?? 'CREATED',
       meetupName: this.apiGroup?.meetup_name ?? this.group?.meetupName ?? null,
+      meetupLat: this.apiGroup?.meetup_latitude ?? this.group?.meetupLat ?? null,
+      meetupLng: this.apiGroup?.meetup_longitude ?? this.group?.meetupLng ?? null,
       maxMembers: Math.max(members.length, 5),
       joinCode: this.apiGroup?.join_code ?? this.group?.joinCode ?? '',
       createdAt: this.apiGroup ? new Date(this.apiGroup.created_at).getTime() : (this.group?.createdAt ?? Date.now()),

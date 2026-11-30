@@ -36,6 +36,7 @@ import {
 } from '@vis.gl/react-google-maps';
 import { LocateFixed, Plus, Minus, Maximize, Route as RouteIcon, AlertTriangle, MapPin } from 'lucide-react';
 import type { AlertItem, Group } from '@/lib/mock/types';
+import type { MeetupCandidateRecommendation } from '@/lib/api/types';
 import { STATUS_STYLE } from '@/components/dashboard/status';
 import { hasGoogleMapsKey, GOOGLE_MAPS_API_KEY } from '@/lib/services/googleMaps';
 import { rallyGroupService } from '@/lib/realtime/RallyGroupService';
@@ -58,6 +59,8 @@ interface LiveMapProps {
   onRouteSelect?: (id: string) => void;
   customDestination?: { lat: number; lng: number; name: string };
   waypoints?: Array<{ name?: string; lat: number; lng: number; order?: number }>;
+  meetupCandidates?: MeetupCandidateRecommendation[];
+  selectedMeetupId?: string | null;
   /** When true or when route is null/absent, shows a prompt/button ("Set Destination") */
   showNoRoutePrompt?: boolean;
   onSetDestination?: () => void;
@@ -90,6 +93,8 @@ function MapContent({
   onRouteSelect,
   customDestination,
   waypoints,
+  meetupCandidates,
+  selectedMeetupId,
   deviceLoc,
   showNoRoutePrompt,
   onSetDestination,
@@ -506,6 +511,36 @@ function MapContent({
           )}
         </AdvancedMarker>
       )}
+
+      {/* ── AI Meetup Candidate Markers ──────────────────────────────── */}
+      {(meetupCandidates ?? []).map((cand, idx) => {
+        const isSel = cand.id === selectedMeetupId;
+        return (
+          <AdvancedMarker
+            key={`cand-${cand.id}`}
+            position={{ lat: cand.latitude, lng: cand.longitude }}
+            onClick={() => setActivePopup(`cand-${cand.id}`)}
+          >
+            <div className="relative flex items-center justify-center cursor-pointer">
+              <div
+                className={`w-7 h-7 rounded-full font-bold text-xs flex items-center justify-center border-2 border-white shadow-lg ${
+                  isSel ? 'bg-emerald-400 text-black scale-110' : 'bg-amber-400 text-black'
+                }`}
+              >
+                {idx + 1}
+              </div>
+            </div>
+            {activePopup === `cand-${cand.id}` && (
+              <InfoWindow onClose={() => setActivePopup(null)} position={{ lat: cand.latitude, lng: cand.longitude }}>
+                <div style={{ color: '#000', fontSize: 12, fontWeight: 700 }}>
+                  #{idx + 1} {cand.name}
+                </div>
+                <div style={{ color: '#555', fontSize: 11 }}>{cand.address}</div>
+              </InfoWindow>
+            )}
+          </AdvancedMarker>
+        );
+      })}
 
       {/* ── Start marker (route planning) ───────────────────────────────── */}
       {showStart && group && group.route.length > 0 && (

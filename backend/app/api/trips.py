@@ -109,7 +109,7 @@ def get_trip_endpoint(trip: Trip = Depends(require_trip_member)):
 
 
 @router.post("/trips/{trip_id}/start", response_model=TripResponse)
-def start_trip_endpoint(
+async def start_trip_endpoint(
     data: Optional[TripStart] = None,
     trip: Trip = Depends(verify_trip_leader),
     db: Session = Depends(get_db),
@@ -119,13 +119,26 @@ def start_trip_endpoint(
     a PLANNED route, it's activated (PLANNED -> ACTIVE) alongside it — a
     trip with no route is entirely unaffected (activate_route_sync is a
     no-op when there's nothing to activate)."""
-    updated = trip_service.start_trip(db, trip, data)
-    route_service.activate_route_sync(db, updated.id)
-    notification_service.notify_group_safely(
+    updated = await run_in_threadpool(trip_service.start_trip, db, trip, data)
+    await run_in_threadpool(route_service.activate_route_sync, db, updated.id)
+    await run_in_threadpool(
+        notification_service.notify_group_safely,
         db, group_id=updated.group_id, type="TRIP_STARTED", title="Trip started",
         message=f"{updated.destination_name or 'A trip'} has started.", severity="INFO", trip_id=updated.id,
         dedup_key_fn=lambda uid: f"trip_started:{updated.id}:{uid}",
     )
+    try:
+        try:
+            redis = get_redis()
+        except RuntimeError:
+            redis = None
+        await publish_event(
+            redis,
+            f"group:{updated.group_id}",
+            {"type": "trip_started", "data": {"trip_id": str(updated.id), "group_id": str(updated.group_id)}},
+        )
+    except Exception:
+        pass
     return updated
 
 

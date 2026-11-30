@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AlertItem, Group } from '@/lib/mock/types';
+import type { MeetupCandidateRecommendation } from '@/lib/api/types';
 import { STATUS_STYLE } from '@/components/dashboard/status';
 import { rallyGroupService } from '@/lib/realtime/RallyGroupService';
 import type { ServerMessage } from '@/lib/ws/types';
@@ -42,6 +43,8 @@ export interface OsmLiveMapProps {
   onRouteSelect?: (id: string) => void;
   customDestination?: { lat: number; lng: number; name: string };
   waypoints?: Array<{ name?: string; lat: number; lng: number; order?: number }>;
+  meetupCandidates?: MeetupCandidateRecommendation[];
+  selectedMeetupId?: string | null;
   showNoRoutePrompt?: boolean;
   onSetDestination?: () => void;
   deviceLoc?: { lat: number; lng: number } | null;
@@ -56,6 +59,8 @@ export default function OsmLiveMap({
   onRouteSelect,
   customDestination,
   waypoints,
+  meetupCandidates,
+  selectedMeetupId,
   showNoRoutePrompt,
   onSetDestination,
   deviceLoc: propDeviceLoc,
@@ -489,6 +494,29 @@ export default function OsmLiveMap({
         </div>
       `);
     }
+
+    // 1c. AI Meetup Candidate Markers
+    (meetupCandidates ?? []).forEach((cand, idx) => {
+      const isSel = cand.id === selectedMeetupId;
+      const bg = isSel ? '#34D399' : '#FBBF24';
+      const candIcon = L.divIcon({
+        className: 'rally-meetup-cand',
+        html: `
+          <div style="width:28px;height:28px;border-radius:50%;background:${bg};color:#000;font-weight:800;font-size:12px;display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:0 2px 10px rgba(0,0,0,0.4);">
+            ${idx + 1}
+          </div>
+        `,
+        iconSize: [28, 28],
+        iconAnchor: [14, 14],
+      });
+      const marker = L.marker([cand.latitude, cand.longitude], { icon: candIcon }).addTo(markersLayerRef.current);
+      marker.bindPopup(`
+        <div style="background:${popupBg};color:${popupText};padding:6px 10px;border-radius:8px;font-family:sans-serif;border:1px solid ${popupBorder};">
+          <div style="font-weight:700;font-size:12px;">#${idx + 1} ${cand.name}</div>
+          <div style="font-size:11px;color:${popupSub};">${cand.address}</div>
+        </div>
+      `);
+    });
 
     // 2. Start Marker
     if (showStart && effectiveRouteAlts[0]?.coordinates?.[0]) {

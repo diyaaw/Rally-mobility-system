@@ -46,18 +46,16 @@ async def create_route_endpoint(
     try:
         redis = get_redis()
         from app.websocket.manager import publish_event
-        await publish_event(
-            redis,
-            str(trip.id),
-            {
-                "type": "route_selected",
-                "trip_id": str(trip.id),
-                "route_id": str(route.id),
-                "distance_meters": route.distance_meters,
-                "estimated_duration_seconds": route.estimated_duration_seconds,
-                "destination_name": trip.destination_name,
-            },
-        )
+        route_event = {
+            "type": "route_selected",
+            "trip_id": str(trip.id),
+            "route_id": str(route.id),
+            "distance_meters": route.distance_meters,
+            "estimated_duration_seconds": route.estimated_duration_seconds,
+            "destination_name": trip.destination_name,
+        }
+        await publish_event(redis, str(trip.id), route_event)
+        await publish_event(redis, f"group:{trip.group_id}", route_event)
     except Exception as exc:
         logger.debug("Skipping route_selected WS broadcast: %s", exc)
     return _serialize_route(route)

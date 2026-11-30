@@ -128,6 +128,9 @@ app.include_router(sos_router, prefix=settings.API_V1_STR)
 from app.api.settings import router as settings_router
 app.include_router(settings_router, prefix=settings.API_V1_STR)
 
+from app.api.meetups import router as meetups_router
+app.include_router(meetups_router, prefix=settings.API_V1_STR)
+
 from app.api.metrics import router as metrics_router
 # The Prometheus /metrics endpoint lives at root (no /api/v1 prefix) to match
 # the standard scrape-endpoint convention and existing test expectations.

@@ -255,16 +255,44 @@ def transfer_leadership_endpoint(
 
 
 @router.post("/{group_id}/meetup", response_model=GroupResponse)
-def set_meetup_endpoint(
+async def set_meetup_endpoint(
     group_id: uuid.UUID,
     request: SetMeetupRequest,
     leader: GroupMember = Depends(require_group_leader),
     db: Session = Depends(get_db),
 ):
     """Set or update the common meetup location. Must be the group leader."""
-    return group_service.set_meetup_location(
-        db, group_id, leader.user_id, request.meetup_name, request.latitude, request.longitude
+    updated = await run_in_threadpool(
+        group_service.set_meetup_location,
+        db, group_id, leader.user_id, request.meetup_name, request.latitude, request.longitude,
     )
+    try:
+        from app.core.redis import get_redis
+        from app.models.enums import TripStatus
+        from app.models.trip import Trip
+        from app.websocket.manager import publish_event
+        from app.websocket.schemas import build_meetup_updated
+
+        try:
+            redis = get_redis()
+        except RuntimeError:
+            redis = None
+
+        event = build_meetup_updated(
+            group_id=group_id,
+            meetup_name=request.meetup_name,
+            latitude=request.latitude,
+            longitude=request.longitude,
+        )
+        await publish_event(redis, f"group:{group_id}", event)
+        active_trips = db.scalars(
+            select(Trip).where(Trip.group_id == group_id, Trip.status == TripStatus.ACTIVE)
+        ).all()
+        for t in active_trips:
+            await publish_event(redis, str(t.id), event)
+    except Exception:
+        pass
+    return updated
 
 
 @router.post("/{group_id}/readiness", response_model=GroupMemberResponse)

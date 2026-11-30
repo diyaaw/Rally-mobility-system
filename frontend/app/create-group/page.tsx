@@ -226,16 +226,9 @@ export default function CreateGroupPage() {
               </div>
 
               {journeyMode === 'MEETUP_FIRST' && (
-                <div className="space-y-1.5 animate-in fade-in duration-200">
-                  <label className="text-xs font-semibold text-muted-foreground">Meetup Location Point</label>
-                  <input
-                    type="text"
-                    value={meetupName}
-                    onChange={(e) => setMeetupName(e.target.value)}
-                    placeholder="e.g. Shell Petrol Pump, Highway Exit 4"
-                    required={journeyMode === 'MEETUP_FIRST'}
-                    className="w-full bg-card border border-border rounded-xl px-4 py-3 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:border-rally-blue transition-colors"
-                  />
+                <div className="p-3.5 rounded-xl border border-rally-blue/30 bg-rally-blue/10 text-xs text-muted-foreground leading-relaxed animate-in fade-in duration-200">
+                  <span className="font-semibold text-foreground block mb-0.5">AI Meetup Point runs after members join</span>
+                  Once your group members join and share their live locations, open <span className="text-rally-blue font-medium">Route Planner</span> and click <span className="text-rally-blue font-medium">Create Meetup</span> to get AI-ranked meetup suggestions for the whole group.
                 </div>
               )}
 
