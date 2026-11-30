@@ -19,11 +19,13 @@ import {
   X,
 } from 'lucide-react';
 import type { AlertItem, Group } from '@/lib/mock/types';
+import type { MeetupCandidateRecommendation } from '@/lib/api/types';
 import { STATUS_STYLE } from '@/components/dashboard/status';
 import { rallyGroupService } from '@/lib/realtime/RallyGroupService';
 import type { ServerMessage } from '@/lib/ws/types';
 import { useTheme } from '@/lib/theme/ThemeProvider';
 import { calculateRoute } from '@/lib/services/routing';
+import { useLocation } from '@/hooks/useLocation';
 
 import 'leaflet/dist/leaflet.css';
 
@@ -42,6 +44,8 @@ export interface OsmLiveMapProps {
   onRouteSelect?: (id: string) => void;
   customDestination?: { lat: number; lng: number; name: string };
   waypoints?: Array<{ name?: string; lat: number; lng: number; order?: number }>;
+  meetupCandidates?: MeetupCandidateRecommendation[];
+  selectedMeetupId?: string | null;
   showNoRoutePrompt?: boolean;
   onSetDestination?: () => void;
   deviceLoc?: { lat: number; lng: number } | null;
@@ -56,6 +60,8 @@ export default function OsmLiveMap({
   onRouteSelect,
   customDestination,
   waypoints,
+  meetupCandidates,
+  selectedMeetupId,
   showNoRoutePrompt,
   onSetDestination,
   deviceLoc: propDeviceLoc,
@@ -91,20 +97,14 @@ export default function OsmLiveMap({
 
   const isLight = resolvedTheme === 'light';
 
-  // ── Device location fallback ──────────────────────────────────────────────
-  const [internalDeviceLoc, setInternalDeviceLoc] = useState<{ lat: number; lng: number } | null>(null);
+  // ── Shared single-source device location ─────────────────────────────────
+  const { location: storeLocation } = useLocation(false);
+  const storeDeviceLoc = useMemo(
+    () => (storeLocation ? { lat: storeLocation.latitude, lng: storeLocation.longitude } : null),
+    [storeLocation]
+  );
 
-  useEffect(() => {
-    if (typeof window === 'undefined' || !navigator.geolocation) return;
-    const watchId = navigator.geolocation.watchPosition(
-      (p) => setInternalDeviceLoc({ lat: p.coords.latitude, lng: p.coords.longitude }),
-      () => {},
-      { enableHighAccuracy: true, timeout: 20000, maximumAge: 10000 }
-    );
-    return () => navigator.geolocation.clearWatch(watchId);
-  }, []);
-
-  const deviceLoc = propDeviceLoc || internalDeviceLoc;
+  const deviceLoc = propDeviceLoc || storeDeviceLoc;
 
   // ── Real-time member locations & socket updates ───────────────────────────
   const [livePositions, setLivePositions] = useState<
@@ -130,8 +130,7 @@ export default function OsmLiveMap({
   useEffect(() => {
     const unsubMessages = rallyGroupService.subscribeMessages((msg: ServerMessage) => {
       try {
-        const msgType = (msg as any).type as string;
-        if (msgType === 'trip_state') {
+        if (msg.type === 'trip_state') {
           const members = (msg as any).data?.members || [];
           setLivePositions((prev) => {
             const next = new Map(prev);
@@ -153,13 +152,13 @@ export default function OsmLiveMap({
             }
             return next;
           });
-        } else if (msgType === 'location_update' || msgType === 'LOCATION_UPDATE') {
+        } else if (msg.type === 'location_update') {
           const payload: any = (msg as any).data || msg;
           const userId = payload.user_id || payload.userId;
           if (!userId) return;
 
-          const lat = Number(payload.latitude);
-          const lng = Number(payload.longitude);
+          const lat = typeof payload.latitude === 'number' ? payload.latitude : parseFloat(payload.latitude);
+          const lng = typeof payload.longitude === 'number' ? payload.longitude : parseFloat(payload.longitude);
 
           if (
             !Number.isFinite(lat) ||
@@ -202,31 +201,6 @@ export default function OsmLiveMap({
   }, []);
 
   const [autoRoute, setAutoRoute] = useState<{ lat: number; lng: number }[]>([]);
-
-  // Sync member coordinates from group.members whenever group updates
-  useEffect(() => {
-    if (!group?.members) return;
-    setLivePositions((prev) => {
-      let changed = false;
-      const next = new Map(prev);
-      for (const m of group.members) {
-        if (m.lat && m.lng && (m.lat !== 0 || m.lng !== 0)) {
-          const existing = next.get(m.id);
-          if (!existing || existing.lat !== m.lat || existing.lng !== m.lng) {
-            next.set(m.id, {
-              lat: m.lat,
-              lng: m.lng,
-              speedKmh: m.speedKmh,
-              headingDeg: m.headingDeg,
-              updatedAt: existing?.updatedAt ?? Date.now(),
-            });
-            changed = true;
-          }
-        }
-      }
-      return changed ? next : prev;
-    });
-  }, [group?.members]);
 
   // ── Route alternatives calculation ────────────────────────────────────────
   const effectiveRouteAlts = useMemo<RouteAlt[]>(() => {
@@ -514,6 +488,29 @@ export default function OsmLiveMap({
       `);
     }
 
+    // 1c. AI Meetup Candidate Markers
+    (meetupCandidates ?? []).forEach((cand, idx) => {
+      const isSel = cand.id === selectedMeetupId;
+      const bg = isSel ? '#34D399' : '#FBBF24';
+      const candIcon = L.divIcon({
+        className: 'rally-meetup-cand',
+        html: `
+          <div style="width:28px;height:28px;border-radius:50%;background:${bg};color:#000;font-weight:800;font-size:12px;display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:0 2px 10px rgba(0,0,0,0.4);">
+            ${idx + 1}
+          </div>
+        `,
+        iconSize: [28, 28],
+        iconAnchor: [14, 14],
+      });
+      const marker = L.marker([cand.latitude, cand.longitude], { icon: candIcon }).addTo(markersLayerRef.current);
+      marker.bindPopup(`
+        <div style="background:${popupBg};color:${popupText};padding:6px 10px;border-radius:8px;font-family:sans-serif;border:1px solid ${popupBorder};">
+          <div style="font-weight:700;font-size:12px;">#${idx + 1} ${cand.name}</div>
+          <div style="font-size:11px;color:${popupSub};">${cand.address}</div>
+        </div>
+      `);
+    });
+
     // 2. Start Marker
     if (showStart && effectiveRouteAlts[0]?.coordinates?.[0]) {
       const startPt = effectiveRouteAlts[0].coordinates[0];
@@ -593,7 +590,7 @@ export default function OsmLiveMap({
       });
     }
 
-    // 4. Group Members & Current User — update existing Leaflet markers smoothly by user_id
+    // 4. Group Members & Current User — smoothly update existing Leaflet markers by user_id
     const memberLayer = memberMarkersLayerRef.current;
     if (!memberLayer) return;
 
@@ -605,8 +602,8 @@ export default function OsmLiveMap({
         id: currentInGroup?.id ?? 'me',
         name: currentInGroup?.name ?? 'You',
         isCurrentUser: true,
-        lat: Number(deviceLoc.lat),
-        lng: Number(deviceLoc.lng),
+        lat: deviceLoc.lat,
+        lng: deviceLoc.lng,
         speedKmh: 0,
         status: 'safe',
       } as any);
@@ -637,13 +634,13 @@ export default function OsmLiveMap({
       const liveMeta = livePositions.get(memberId);
       const isOutdated = liveMeta ? nowMs - liveMeta.updatedAt > 30_000 : false;
       const isMemberOffline = !m.online || m.status === 'offline';
-      const isMemberStale = m.status === 'stale' || isOutdated;
+      const isMemberStale = !isMemberOffline && (m.status === 'stale' || Boolean(m.isLocationStale) || isOutdated);
       const style = STATUS_STYLE[m.status as keyof typeof STATUS_STYLE] || STATUS_STYLE.safe;
       const initial = (m.name || 'M').charAt(0).toUpperCase();
       const displayName = m.isCurrentUser ? 'YOU' : (m.name || 'Member').split(' ')[0];
       const headingDeg = typeof m.headingDeg === 'number' && Number.isFinite(m.headingDeg) ? m.headingDeg : null;
-      const markerOpacity = isOutdated && !isMemberOffline ? 'opacity:0.45;' : '';
-      const badgeSuffix = isOutdated && !isMemberOffline ? ' · Location Outdated' : '';
+      const markerOpacity = isMemberStale && !isMemberOffline ? 'opacity:0.45;' : '';
+      const badgeSuffix = isMemberStale && !isMemberOffline ? ' · Location Outdated' : '';
 
       // Record travelled path trail (separate from planned OSRM route polyline)
       const trailLayer = memberTrailsLayerRef.current;
@@ -681,11 +678,11 @@ export default function OsmLiveMap({
               </div>
             ` : ''}
             ${!isMemberOffline ? `
-              <div style="position:absolute;width:100%;height:100%;border-radius:50%;background:${style.hex};opacity:0.35;animation:pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;"></div>
-              <div style="width:28px;height:28px;border-radius:50%;background:${isLight ? '#FFFFFF' : '#0A0A0A'};border:2px solid ${style.hex};color:${isLight ? '#0F172A' : '#ffffff'};font-size:11px;font-weight:800;display:flex;align-items:center;justify-content:center;box-shadow:0 0 12px ${style.hex};">
+              <div style="position:absolute;width:100%;height:100%;border-radius:50%;background:${style.hex};opacity:${isMemberStale ? 0.15 : 0.35};animation:pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;"></div>
+              <div style="width:28px;height:28px;border-radius:50%;background:${isLight ? '#FFFFFF' : '#0A0A0A'};border:2px ${isMemberStale ? 'dashed' : 'solid'} ${style.hex};color:${isLight ? '#0F172A' : '#ffffff'};font-size:11px;font-weight:800;display:flex;align-items:center;justify-content:center;box-shadow:0 0 12px ${style.hex};">
                 ${initial}
               </div>
-              <div style="position:absolute;bottom:-14px;left:50%;transform:translateX(-50%);font-size:9px;font-weight:800;color:${isOutdated ? '#F59E0B' : style.hex};background:${isLight ? '#FFFFFF' : '#0F172A'};padding:1px 4px;border-radius:3px;border:1px solid ${isOutdated ? '#F59E0B' : style.hex};letter-spacing:0.02em;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,0.2);">
+              <div style="position:absolute;bottom:-14px;left:50%;transform:translateX(-50%);font-size:9px;font-weight:800;color:${isMemberStale ? '#F59E0B' : style.hex};background:${isLight ? '#FFFFFF' : '#0F172A'};padding:1px 4px;border-radius:3px;border:1px solid ${isMemberStale ? '#F59E0B' : style.hex};letter-spacing:0.02em;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,0.2);">
                 ${displayName}${badgeSuffix}
               </div>
             ` : `
@@ -702,8 +699,13 @@ export default function OsmLiveMap({
         iconAnchor: [22, 22],
       });
 
+      const connectionLine = isMemberOffline
+        ? `⚠️ OFFLINE · Last seen: ${m.lastSeen || 'Offline'}`
+        : `● ONLINE · ${m.speedKmh ?? 0} km/h`;
+      const gpsLine = m.locationAgeLabel || (isMemberStale ? 'Stale GPS' : 'Live GPS');
+
       const popupHtml = `
-        <div style="background:${popupBg};color:${popupText};padding:6px 10px;border-radius:8px;font-family:sans-serif;min-width:120px;box-shadow:0 4px 14px rgba(0,0,0,0.12);border:1px solid ${popupBorder};">
+        <div style="background:${popupBg};color:${popupText};padding:6px 10px;border-radius:8px;font-family:sans-serif;min-width:140px;box-shadow:0 4px 14px rgba(0,0,0,0.12);border:1px solid ${popupBorder};">
           <div style="font-weight:700;font-size:12px;display:flex;align-items:center;gap:4px;">
             <span>${m.name}</span>
             ${m.isCurrentUser ? '<span style="color:#00C2FF;font-size:10px;">(You)</span>' : ''}
@@ -716,9 +718,12 @@ export default function OsmLiveMap({
       `;
 
       // Pulse circle for current user if online
+      let circleRef: any = null;
       if (m.isCurrentUser && !isMemberOffline) {
         const existingCircle = memberCirclesRef.current.get(memberId);
-        if (!existingCircle) {
+        if (existingCircle) {
+          circleRef = existingCircle;
+        } else {
           const circle = L.circle([lat, lng], {
             radius: 35,
             color: '#00C2FF',
@@ -727,6 +732,7 @@ export default function OsmLiveMap({
             weight: 1.5,
           }).addTo(memberLayer);
           memberCirclesRef.current.set(memberId, circle);
+          circleRef = circle;
         }
       } else {
         const existingCircle = memberCirclesRef.current.get(memberId);
@@ -766,7 +772,7 @@ export default function OsmLiveMap({
         memberMarkersRef.current.set(memberId, marker);
       }
     });
-  }, [L, effectiveMembers, group?.members, group?.meetupLat, group?.meetupLng, group?.meetupName, deviceLoc, hasDestination, destLat, destLng, destName, showStart, effectiveRouteAlts, alerts, isLight, waypoints, group?.waypoints, livePositions, nowMs]);
+  }, [L, effectiveMembers, group?.members, group?.meetupLat, group?.meetupLng, group?.meetupName, deviceLoc, hasDestination, destLat, destLng, destName, showStart, effectiveRouteAlts, alerts, isLight, waypoints, group?.waypoints, livePositions, nowMs, meetupCandidates, selectedMeetupId]);
 
   // ── requestAnimationFrame LERP Marker Interpolation ──────────────────────
   useEffect(() => {
@@ -954,11 +960,10 @@ export default function OsmLiveMap({
           onClick={() => setShowRoute((v) => !v)}
           title="Toggle route polyline"
           aria-label="Toggle route"
-          className={`w-9 h-9 rounded-xl flex items-center justify-center border backdrop-blur transition-colors shadow-sm ${
-            showRoute
-              ? 'bg-rally-blue/20 border-rally-blue/50 text-rally-blue'
-              : 'bg-card/90 border-border text-foreground hover:bg-muted'
-          }`}
+          className={`w-9 h-9 rounded-xl flex items-center justify-center border backdrop-blur transition-colors shadow-sm ${showRoute
+            ? 'bg-rally-blue/20 border-rally-blue/50 text-rally-blue'
+            : 'bg-card/90 border-border text-foreground hover:bg-muted'
+            }`}
         >
           <RouteIcon className="w-4 h-4" />
         </button>

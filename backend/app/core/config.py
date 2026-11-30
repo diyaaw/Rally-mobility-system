@@ -98,10 +98,10 @@ class Settings(BaseSettings):
     # How long a user's live location stays valid before it's considered
     # stale and expires out of Redis on its own. Historical data in
     # location_history is completely unaffected by this.
-    LIVE_LOCATION_TTL_SECONDS: int = 60
+    LIVE_LOCATION_TTL_SECONDS: int = 90
     # Separate from location freshness — a user can be ONLINE (recent
     # heartbeat/message) without having sent a GPS point recently.
-    PRESENCE_TTL_SECONDS: int = 60
+    PRESENCE_TTL_SECONDS: int = 40
     # Lightweight per-connection abuse guard, not a hard device-GPS-rate
     # ceiling — generous enough that normal tracking never trips it. Also
     # the effective value for LOCATION_MAX_UPDATES_PER_SECOND (Phase 11's

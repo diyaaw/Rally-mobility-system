@@ -36,10 +36,12 @@ import {
 } from '@vis.gl/react-google-maps';
 import { LocateFixed, Plus, Minus, Maximize, Route as RouteIcon, AlertTriangle, MapPin } from 'lucide-react';
 import type { AlertItem, Group } from '@/lib/mock/types';
+import type { MeetupCandidateRecommendation } from '@/lib/api/types';
 import { STATUS_STYLE } from '@/components/dashboard/status';
 import { hasGoogleMapsKey, GOOGLE_MAPS_API_KEY } from '@/lib/services/googleMaps';
 import { rallyGroupService } from '@/lib/realtime/RallyGroupService';
 import type { ConnectionStatus, ServerMessage } from '@/lib/ws/types';
+import { useLocation } from '@/hooks/useLocation';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -58,6 +60,8 @@ interface LiveMapProps {
   onRouteSelect?: (id: string) => void;
   customDestination?: { lat: number; lng: number; name: string };
   waypoints?: Array<{ name?: string; lat: number; lng: number; order?: number }>;
+  meetupCandidates?: MeetupCandidateRecommendation[];
+  selectedMeetupId?: string | null;
   /** When true or when route is null/absent, shows a prompt/button ("Set Destination") */
   showNoRoutePrompt?: boolean;
   onSetDestination?: () => void;
@@ -65,18 +69,12 @@ interface LiveMapProps {
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-function useDeviceLocation() {
-  const [loc, setLoc] = useState<google.maps.LatLngLiteral | null>(null);
-  useEffect(() => {
-    if (typeof window === 'undefined' || !navigator.geolocation) return;
-    const watchId = navigator.geolocation.watchPosition(
-      (p) => setLoc({ lat: p.coords.latitude, lng: p.coords.longitude }),
-      () => {},
-      { enableHighAccuracy: true, timeout: 20000, maximumAge: 10000 }
-    );
-    return () => navigator.geolocation.clearWatch(watchId);
-  }, []);
-  return loc;
+function useDeviceLocation(): google.maps.LatLngLiteral | null {
+  const { location } = useLocation(false);
+  return useMemo(
+    () => (location ? { lat: location.latitude, lng: location.longitude } : null),
+    [location]
+  );
 }
 
 // ─── Inner map content (needs to be a child of <APIProvider>) ────────────────
@@ -90,6 +88,8 @@ function MapContent({
   onRouteSelect,
   customDestination,
   waypoints,
+  meetupCandidates,
+  selectedMeetupId,
   deviceLoc,
   showNoRoutePrompt,
   onSetDestination,
@@ -507,6 +507,36 @@ function MapContent({
         </AdvancedMarker>
       )}
 
+      {/* ── AI Meetup Candidate Markers ──────────────────────────────── */}
+      {(meetupCandidates ?? []).map((cand, idx) => {
+        const isSel = cand.id === selectedMeetupId;
+        return (
+          <AdvancedMarker
+            key={`cand-${cand.id}`}
+            position={{ lat: cand.latitude, lng: cand.longitude }}
+            onClick={() => setActivePopup(`cand-${cand.id}`)}
+          >
+            <div className="relative flex items-center justify-center cursor-pointer">
+              <div
+                className={`w-7 h-7 rounded-full font-bold text-xs flex items-center justify-center border-2 border-white shadow-lg ${
+                  isSel ? 'bg-emerald-400 text-black scale-110' : 'bg-amber-400 text-black'
+                }`}
+              >
+                {idx + 1}
+              </div>
+            </div>
+            {activePopup === `cand-${cand.id}` && (
+              <InfoWindow onClose={() => setActivePopup(null)} position={{ lat: cand.latitude, lng: cand.longitude }}>
+                <div style={{ color: '#000', fontSize: 12, fontWeight: 700 }}>
+                  #{idx + 1} {cand.name}
+                </div>
+                <div style={{ color: '#555', fontSize: 11 }}>{cand.address}</div>
+              </InfoWindow>
+            )}
+          </AdvancedMarker>
+        );
+      })}
+
       {/* ── Start marker (route planning) ───────────────────────────────── */}
       {showStart && group && group.route.length > 0 && (
         <AdvancedMarker position={{ lat: group.route[0].lat, lng: group.route[0].lng }}>
@@ -614,6 +644,9 @@ function MapContent({
             </AdvancedMarker>
           );
         }
+        const isMemberOffline = !m.online || m.status === 'offline';
+        const isMemberStale = !isMemberOffline && (m.status === 'stale' || Boolean(m.isLocationStale));
+        const displayFirst = (m.name || 'Member').split(' ')[0];
         return (
           <AdvancedMarker
             key={m.id}
@@ -629,11 +662,43 @@ function MapContent({
                 alignItems: 'center',
                 justifyContent: 'center',
                 transition: 'transform 0.3s cubic-bezier(0.25, 1, 0.5, 1)',
+                opacity: isMemberOffline ? 0.78 : 1,
               }}
             >
-              <div style={{ position: 'absolute', width: '100%', height: '100%', borderRadius: '50%', background: style.hex, opacity: 0.3 }} />
-              <div style={{ width: 28, height: 28, borderRadius: '50%', background: '#0A0A0A', border: `2px solid ${style.hex}`, color: '#fff', fontSize: 11, fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: `0 0 10px ${style.hex}` }}>
+              {!isMemberOffline && (
+                <div style={{ position: 'absolute', width: '100%', height: '100%', borderRadius: '50%', background: style.hex, opacity: isMemberStale ? 0.15 : 0.3 }} />
+              )}
+              <div style={{
+                width: 28,
+                height: 28,
+                borderRadius: '50%',
+                background: isMemberOffline ? '#1E293B' : '#0A0A0A',
+                border: `2px ${isMemberOffline || isMemberStale ? 'dashed' : 'solid'} ${isMemberOffline ? '#94A3B8' : style.hex}`,
+                color: isMemberOffline ? '#94A3B8' : '#fff',
+                fontSize: 11,
+                fontWeight: 700,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                boxShadow: isMemberOffline ? 'none' : `0 0 10px ${style.hex}`,
+              }}>
                 {initial}
+              </div>
+              <div style={{
+                position: 'absolute',
+                bottom: -15,
+                left: '50%',
+                transform: 'translateX(-50%)',
+                fontSize: 9,
+                fontWeight: 800,
+                color: isMemberOffline ? '#94A3B8' : style.hex,
+                background: '#0F172A',
+                padding: '1px 4px',
+                borderRadius: 3,
+                border: `1px solid ${isMemberOffline ? '#94A3B8' : style.hex}`,
+                whiteSpace: 'nowrap',
+              }}>
+                {displayFirst}{isMemberOffline ? ' (Offline)' : isMemberStale ? ' (Stale)' : ''}
               </div>
             </div>
             {activePopup === `member-${m.id}` && (
@@ -641,7 +706,12 @@ function MapContent({
                 <div style={{ color: '#000', fontSize: 12, fontWeight: 700 }}>
                   {m.name || 'Member'}
                 </div>
-                <div style={{ color: '#888', fontSize: 11 }}>{style.label} · {m.speedKmh ?? 0} km/h</div>
+                <div style={{ color: isMemberOffline ? '#64748B' : '#111', fontSize: 11 }}>
+                  {isMemberOffline ? `Offline · Last seen ${m.lastSeen || 'Recently'}` : `Online · ${m.speedKmh ?? 0} km/h`}
+                </div>
+                <div style={{ color: isMemberStale ? '#D97706' : '#666', fontSize: 10 }}>
+                  GPS: {m.locationAgeLabel || (isMemberStale ? 'Stale' : 'Live')}
+                </div>
               </InfoWindow>
             )}
           </AdvancedMarker>

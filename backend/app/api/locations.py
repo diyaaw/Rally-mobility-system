@@ -54,30 +54,30 @@ async def _sync_live_state_and_broadcast(trip: Trip, uid: uuid.UUID, recorded) -
         except RuntimeError:
             redis = None
         recorded_at_iso = recorded.recorded_at.isoformat() if hasattr(recorded.recorded_at, "isoformat") else str(recorded.recorded_at)
-        if redis is not None:
-            await live_state_service.set_live_location(
-                redis,
-                trip.id,
-                uid,
-                latitude=recorded.latitude,
-                longitude=recorded.longitude,
-                accuracy=recorded.accuracy,
-                speed=recorded.speed,
-                heading=recorded.heading,
-                recorded_at=recorded_at_iso,
-                updated_at=recorded_at_iso,
-            )
-        await presence_service.mark_online(redis, trip.id, uid)
-        event = build_location_update_event(
-            user_id=uid,
+        accepted_live = await live_state_service.set_live_location(
+            redis,
+            trip.id,
+            uid,
             latitude=recorded.latitude,
             longitude=recorded.longitude,
             accuracy=recorded.accuracy,
             speed=recorded.speed,
             heading=recorded.heading,
             recorded_at=recorded_at_iso,
+            updated_at=recorded_at_iso,
         )
-        await publish_event(redis, str(trip.id), event, exclude_user_id=str(uid))
+        await presence_service.mark_online(redis, trip.id, uid)
+        if accepted_live:
+            event = build_location_update_event(
+                user_id=uid,
+                latitude=recorded.latitude,
+                longitude=recorded.longitude,
+                accuracy=recorded.accuracy,
+                speed=recorded.speed,
+                heading=recorded.heading,
+                recorded_at=recorded_at_iso,
+            )
+            await publish_event(redis, str(trip.id), event, exclude_user_id=str(uid))
     except Exception:
         logging.getLogger("rally.locations").exception(
             "Failed to update live state or broadcast location for trip %s user %s", trip.id, uid

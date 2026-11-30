@@ -21,10 +21,13 @@ const LiveMap = dynamic(() => import('@/components/map/LiveMap'), {
   ),
 });
 import MeetupReadinessCard from '@/components/dashboard/MeetupReadinessCard';
+import MeetupRecommender from '@/components/dashboard/MeetupRecommender';
+import type { MeetupCandidateRecommendation } from '@/lib/api/types';
 import { searchDestination, Destination } from '@/lib/services/geocoding';
 import { calculateRoute, RouteOption } from '@/lib/services/routing';
 import { groupService } from '@/lib/group/groupService';
 import { useGroup } from '@/hooks/useGroup';
+import { useLocation } from '@/hooks/useLocation';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -33,47 +36,12 @@ interface Waypoint {
   dest: Destination;
 }
 
-// ─── Device location hook ─────────────────────────────────────────────────────
+// ─── Device location hook (backed by shared LocationStore, no dummy coords) ─
 
 function useDeviceLocation() {
-  const [loc, setLoc] = useState<{ lat: number; lng: number } | null>(null);
-  const [error, setError] = useState(false);
-
-  useEffect(() => {
-    if (!('geolocation' in navigator)) {
-      setLoc({ lat: 19.076, lng: 72.8777 });
-      setError(true);
-      return;
-    }
-
-    let fallbackTimer = setTimeout(() => {
-      setLoc((curr) => {
-        if (!curr) {
-          setError(true);
-          return { lat: 19.076, lng: 72.8777 };
-        }
-        return curr;
-      });
-    }, 4000);
-
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        clearTimeout(fallbackTimer);
-        setLoc({ lat: pos.coords.latitude, lng: pos.coords.longitude });
-        setError(false);
-      },
-      () => {
-        clearTimeout(fallbackTimer);
-        setLoc({ lat: 19.076, lng: 72.8777 });
-        setError(true);
-      },
-      { enableHighAccuracy: true, timeout: 5000 }
-    );
-
-    return () => clearTimeout(fallbackTimer);
-  }, []);
-
-  return { loc, error };
+  const { location, error } = useLocation(true);
+  const loc = location ? { lat: location.latitude, lng: location.longitude } : null;
+  return { loc, error: Boolean(error) };
 }
 
 // ─── Search input for a single stop ─────────────────────────────────────────
@@ -181,6 +149,10 @@ export default function RoutePage() {
   const isLeader = group?.members.find((m) => m.isCurrentUser)?.role === 'Leader';
   const { loc: deviceLoc, error: locError } = useDeviceLocation();
 
+  // Starting location (current GPS or manually selected)
+  const [manualOrigin, setManualOrigin] = useState<Destination | null>(null);
+  const [editingOrigin, setEditingOrigin] = useState(false);
+
   // The fixed final destination
   const [destination, setDestination] = useState<Destination | null>(null);
   const [destQuery, setDestQuery] = useState('');
@@ -196,6 +168,8 @@ export default function RoutePage() {
 
   // UI
   const [showAddStop, setShowAddStop] = useState(false);
+  const [meetupCandidates, setMeetupCandidates] = useState<MeetupCandidateRecommendation[]>([]);
+  const [selectedMeetupId, setSelectedMeetupId] = useState<string | null>(null);
 
   // Pre-fill destination from group if available (R-2)
   useEffect(() => {
@@ -249,9 +223,13 @@ export default function RoutePage() {
     setSelectedRouteId(null);
   };
 
+  const effectiveOrigin = manualOrigin
+    ? { lat: manualOrigin.latitude, lng: manualOrigin.longitude }
+    : deviceLoc;
+
   const handlePlanRoute = async () => {
-    if (!deviceLoc) {
-      setRouteError('Current location is unavailable.');
+    if (!effectiveOrigin) {
+      setRouteError('Starting location is unavailable. Enable GPS or enter a starting location manually.');
       return;
     }
     if (!destination) return;
@@ -268,7 +246,7 @@ export default function RoutePage() {
       }));
 
       const res = await calculateRoute(
-        deviceLoc,
+        effectiveOrigin,
         { lat: destination.latitude, lng: destination.longitude },
         intermediates.length > 0 ? intermediates : undefined
       );
@@ -354,7 +332,7 @@ export default function RoutePage() {
     : undefined;
 
   const routeReady = routeAlternatives.length > 0;
-  const canPlan = !!destination && !!deviceLoc && !isCalculating;
+  const canPlan = !!destination && !!effectiveOrigin && !isCalculating;
 
   const renderStatus = () => {
     if (routeReady)
@@ -406,8 +384,11 @@ export default function RoutePage() {
               {/* Map Column */}
               <div className="h-[50vh] lg:h-[70vh] min-h-[400px] w-full rounded-2xl overflow-hidden border border-border bg-card">
                 <LiveMap
+                  group={group}
                   customDestination={primaryDest}
                   waypoints={waypoints.map((w, i) => ({ name: w.dest.name, lat: w.dest.latitude, lng: w.dest.longitude, order: i + 1 }))}
+                  meetupCandidates={meetupCandidates}
+                  selectedMeetupId={selectedMeetupId}
                   routeAlternatives={routeAlternatives.map((r) => ({
                     id: r.id,
                     coordinates: r.coordinates,
@@ -440,6 +421,19 @@ export default function RoutePage() {
                       <p className="opacity-90">{routeError}</p>
                     </div>
                   </div>
+                )}
+
+                {/* ── AI Meetup Point Recommendation ──────────────────────────── */}
+                {group?.id && (
+                  <MeetupRecommender
+                    groupId={group.id}
+                    isLeader={isLeader}
+                    currentMeetupName={group.meetupName}
+                    onCandidatesChange={(cands, selId) => {
+                      setMeetupCandidates(cands);
+                      setSelectedMeetupId(selId);
+                    }}
+                  />
                 )}
 
                 {/* ── Meetup Readiness Coordination (MEETUP_FIRST mode) ─────────── */}
@@ -483,10 +477,37 @@ export default function RoutePage() {
                         )}
                       </div>
                       <div className="flex-1 bg-card border border-border rounded-xl px-4 py-3 text-sm">
-                        <p className="text-[10px] font-semibold text-muted-foreground/60 tracking-wider mb-0.5">ORIGIN</p>
-                        <p className="text-foreground font-medium">
-                          {deviceLoc ? 'Your current location' : <span className="text-muted-foreground">Acquiring GPS…</span>}
-                        </p>
+                        <div className="flex items-center justify-between gap-2 mb-0.5">
+                          <p className="text-[10px] font-semibold text-muted-foreground/60 tracking-wider">ORIGIN</p>
+                          <button
+                            type="button"
+                            onClick={() => setEditingOrigin((v) => !v)}
+                            className="text-[11px] font-medium text-rally-blue hover:underline"
+                          >
+                            {editingOrigin ? 'Use GPS' : manualOrigin ? 'Change' : 'Set manually'}
+                          </button>
+                        </div>
+                        {editingOrigin ? (
+                          <StopSearchInput
+                            placeholder="Search starting location…"
+                            onSelect={(d) => {
+                              setManualOrigin(d);
+                              setEditingOrigin(false);
+                            }}
+                            onClear={() => {
+                              setManualOrigin(null);
+                              setEditingOrigin(false);
+                            }}
+                          />
+                        ) : (
+                          <p className="text-foreground font-medium truncate">
+                            {manualOrigin
+                              ? manualOrigin.name
+                              : deviceLoc
+                                ? 'Your current location'
+                                : <span className="text-muted-foreground">Acquiring GPS…</span>}
+                          </p>
+                        )}
                       </div>
                     </div>
 

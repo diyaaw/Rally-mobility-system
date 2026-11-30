@@ -7,6 +7,7 @@ covered by) a TTL, and losing it entirely just means live tracking
 resets, not data loss.
 """
 
+from datetime import datetime, timezone
 import json
 import logging
 import uuid
@@ -21,6 +22,30 @@ from app.core.config import settings
 from app.core.redis_keys import live_location_key, presence_key, trip_users_key
 
 logger = logging.getLogger("rally.services.live_state")
+
+# Process-local live location cache used when Redis is not configured or temporarily unreachable.
+# Enforces timestamp ordering so stale out-of-order points never overwrite newer ones.
+_LOCAL_LIVE_LOCATIONS: Dict[str, Dict[str, Dict[str, Any]]] = {}
+
+
+def _parse_iso_dt(value: Optional[str]) -> Optional[datetime]:
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    except Exception:
+        return None
+
+
+def _is_older_timestamp(existing_ts: Optional[str], incoming_ts: Optional[str]) -> bool:
+    if not existing_ts or not incoming_ts:
+        return False
+    existing_dt = _parse_iso_dt(existing_ts)
+    incoming_dt = _parse_iso_dt(incoming_ts)
+    if existing_dt is not None and incoming_dt is not None:
+        return incoming_dt < existing_dt
+    return existing_ts > incoming_ts
 
 
 def _extract_numeric_coords(row: Any) -> tuple[Optional[float], Optional[float]]:
@@ -263,10 +288,33 @@ async def set_live_location(
 ) -> bool:
     """Overwrites the user's current location and (re)sets its TTL — every
     update refreshes the clock, so an actively-tracking user never goes
-    stale mid-trip. Rejects out-of-order stale timestamps. Also adds the
-    user to the trip's live-users set."""
+    stale mid-trip. Also adds the user to the trip's live-users set.
+    Returns False if the incoming timestamp is strictly older than the
+    currently stored live location (stale out-of-order rejection)."""
+    trip_str = str(trip_id)
+    user_str = str(user_id)
+    payload_dict = {
+        "user_id": user_str,
+        "trip_id": trip_str,
+        "latitude": float(latitude),
+        "longitude": float(longitude),
+        "accuracy": float(accuracy) if accuracy is not None else None,
+        "speed": float(speed) if speed is not None else None,
+        "speed_m_s": float(speed) if speed is not None else None,
+        "heading": float(heading) if heading is not None else None,
+        "recorded_at": recorded_at,
+        "updated_at": updated_at,
+    }
+
+    local_trip = _LOCAL_LIVE_LOCATIONS.setdefault(trip_str, {})
+    local_existing = local_trip.get(user_str)
+    if local_existing and _is_older_timestamp(local_existing.get("recorded_at"), recorded_at):
+        return False
+
     if redis is None:
+        local_trip[user_str] = payload_dict
         return True
+
     ttl = ttl_seconds if ttl_seconds is not None else settings.LIVE_LOCATION_TTL_SECONDS
     payload = _serialize_location(
         user_id, trip_id, latitude, longitude, accuracy, speed, heading, recorded_at, updated_at
@@ -276,20 +324,19 @@ async def set_live_location(
         if existing_raw is not None:
             try:
                 existing = json.loads(existing_raw)
-                existing_dt = _parse_iso_dt(existing.get("recorded_at"))
-                incoming_dt = _parse_iso_dt(recorded_at)
-                if existing_dt is not None and incoming_dt is not None and incoming_dt < existing_dt:
-                    # Ignore stale out-of-order coordinate replacement
+                if _is_older_timestamp(existing.get("recorded_at"), recorded_at):
                     return False
             except Exception:
                 pass
         async with redis.pipeline(transaction=True) as pipe:
             pipe.set(live_location_key(trip_id, user_id), payload, ex=ttl)
-            pipe.sadd(trip_users_key(trip_id), str(user_id))
+            pipe.sadd(trip_users_key(trip_id), user_str)
             await pipe.execute()
+        local_trip[user_str] = payload_dict
         return True
     except (RedisTimeoutError, RedisConnectionError, Exception) as exc:
         logger.warning("Redis set_live_location failed for trip %s, user %s: %s", trip_id, user_id, exc)
+        local_trip[user_str] = payload_dict
         return True
 
 
@@ -299,6 +346,7 @@ async def get_live_location(
     user_id: uuid.UUID,
     db: Optional[Session] = None,
 ) -> Optional[Dict[str, Any]]:
+    redis_failed = redis is None
     if redis is not None:
         try:
             raw = await redis.get(live_location_key(trip_id, user_id))
@@ -308,6 +356,12 @@ async def get_live_location(
                     return parsed
         except (RedisTimeoutError, RedisConnectionError, Exception) as exc:
             logger.warning("Redis get_live_location failed for trip %s, user %s: %s", trip_id, user_id, exc)
+            redis_failed = True
+
+    if redis_failed:
+        local_hit = _LOCAL_LIVE_LOCATIONS.get(str(trip_id), {}).get(str(user_id))
+        if local_hit is not None:
+            return dict(local_hit)
 
     locations = _fetch_locations_from_db(trip_id, [user_id], db=db)
     return locations.get(str(user_id))
@@ -320,8 +374,8 @@ async def get_live_locations(
     db: Optional[Session] = None,
 ) -> Dict[str, Dict[str, Any]]:
     """Bulk read for building a trip_state snapshot — one round trip
-    (MGET) instead of one GET per member. Falls back to PostgreSQL
-    location_history if Redis fails or is unavailable."""
+    (MGET) instead of one GET per member. Falls back to process-local state
+    or PostgreSQL location_history if Redis fails or is unavailable."""
     if not user_ids:
         return {}
 
@@ -342,8 +396,15 @@ async def get_live_locations(
     else:
         redis_failed = True
 
+    if redis_failed:
+        local_trip = _LOCAL_LIVE_LOCATIONS.get(str(trip_id), {})
+        for uid in user_ids:
+            uid_str = str(uid)
+            if uid_str not in result and uid_str in local_trip:
+                result[uid_str] = dict(local_trip[uid_str])
+
     if redis_failed or len(result) < len(user_ids):
-        missing_ids = [uid for uid in user_ids if str(uid) not in result] if not redis_failed else user_ids
+        missing_ids = [uid for uid in user_ids if str(uid) not in result] if not redis_failed else [uid for uid in user_ids if str(uid) not in result]
         if missing_ids:
             db_locations = _fetch_locations_from_db(trip_id, missing_ids, db=db)
             for k, v in db_locations.items():
@@ -364,7 +425,8 @@ async def get_active_user_ids(
         except (RedisTimeoutError, RedisConnectionError, Exception) as exc:
             logger.warning("Redis get_active_user_ids (smembers) failed for trip %s: %s", trip_id, exc)
 
-    return _fetch_active_user_ids_from_db(trip_id, db=db)
+    local_ids = set(_LOCAL_LIVE_LOCATIONS.get(str(trip_id), {}).keys())
+    return local_ids | _fetch_active_user_ids_from_db(trip_id, db=db)
 
 
 async def get_trip_live_snapshot(
@@ -422,6 +484,7 @@ async def clear_trip_state(redis: Optional[Redis], trip_id: uuid.UUID, user_ids:
     """Called when a trip ends (COMPLETED/CANCELLED). Removes every piece
     of live state for the trip — locations, presence, the active-users
     set."""
+    _LOCAL_LIVE_LOCATIONS.pop(str(trip_id), None)
     if redis is None:
         return
     keys = [trip_users_key(trip_id)]

@@ -37,6 +37,7 @@ export interface TripStateMember {
   speed: number | null;
   heading: number | null;
   recorded_at: string | null;
+  last_seen_at?: string | null;
   status: 'ONLINE' | 'OFFLINE';
 }
 
@@ -71,7 +72,7 @@ export interface ServerLocationAckMessage {
 
 export interface ServerPresenceUpdateMessage {
   type: 'presence_update';
-  data: { user_id: string; status: 'ONLINE' | 'OFFLINE' };
+  data: { user_id: string; status: 'ONLINE' | 'OFFLINE'; last_seen_at?: string | null };
 }
 
 export interface ServerTripEndedMessage {

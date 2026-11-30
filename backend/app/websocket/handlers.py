@@ -110,6 +110,23 @@ class TripActiveFlag:
         self.active = active
 
 
+def _stage_member_last_seen(db: Session, group_id: uuid.UUID, user_id: uuid.UUID, seen_at: datetime) -> None:
+    """Stage GroupMember.last_seen_at update on the active SQLAlchemy Session so
+    record_location()'s single commit persists both atomically without expiring
+    the returned LocationHistory instance. No-op for lightweight test mocks."""
+    if not hasattr(db, "execute") or not hasattr(db, "commit"):
+        return
+    try:
+        from sqlalchemy import update
+        db.execute(
+            update(GroupMember)
+            .where(GroupMember.group_id == group_id, GroupMember.user_id == user_id)
+            .values(last_seen_at=seen_at)
+        )
+    except Exception:
+        pass
+
+
 def _persist_location(db: Session, trip_id: uuid.UUID, user_id: uuid.UUID, data: LocationCreate):
     """Sync DB work — always call through run_in_threadpool. Re-fetches
     the trip (one cheap indexed lookup) so the ACTIVE check is against
@@ -117,6 +134,7 @@ def _persist_location(db: Session, trip_id: uuid.UUID, user_id: uuid.UUID, data:
     trip = trip_service.get_trip_by_id(db, trip_id)
     if trip is None:
         raise AppHTTPException(status_code=404, code="TRIP_NOT_FOUND", detail="Trip not found.")
+    _stage_member_last_seen(db, trip.group_id, user_id, datetime.now(timezone.utc))
     return location_service.record_location(db, trip, user_id, data)
 
 
@@ -266,7 +284,7 @@ async def _handle_location_update(
     recorded_at_iso = location.recorded_at.isoformat()
 
     try:
-        await live_state_service.set_live_location(
+        accepted_live = await live_state_service.set_live_location(
             redis,
             ctx.trip_id,
             ctx.user_id,
@@ -280,16 +298,17 @@ async def _handle_location_update(
         )
         await presence_service.mark_online(redis, ctx.trip_id, ctx.user_id)
 
-        event = build_location_update_event(
-            user_id=ctx.user_id,
-            latitude=location.latitude,
-            longitude=location.longitude,
-            accuracy=location.accuracy,
-            speed=location.speed,
-            heading=location.heading,
-            recorded_at=recorded_at_iso,
-        )
-        await publish_event(redis, str(ctx.trip_id), event, exclude_user_id=str(ctx.user_id))
+        if accepted_live:
+            event = build_location_update_event(
+                user_id=ctx.user_id,
+                latitude=location.latitude,
+                longitude=location.longitude,
+                accuracy=location.accuracy,
+                speed=location.speed,
+                heading=location.heading,
+                recorded_at=recorded_at_iso,
+            )
+            await publish_event(redis, str(ctx.trip_id), event, exclude_user_id=str(ctx.user_id))
     except Exception:
         # The location IS durably stored in Postgres at this point — a
         # live-state/broadcast failure doesn't change that, so this still
@@ -317,6 +336,11 @@ def _load_active_members(db: Session, group_id: uuid.UUID) -> List[dict]:
             "user_id": member.user_id,
             "name": profile.full_name if profile and profile.full_name else f"Member {str(member.user_id)[:6]}",
             "role": member.role.value,
+            "last_seen_at": (
+                member.last_seen_at.isoformat()
+                if getattr(member, "last_seen_at", None) and hasattr(member.last_seen_at, "isoformat")
+                else None
+            ),
         }
         for member, profile in rows
     ]
@@ -348,10 +372,16 @@ async def build_trip_state_snapshot(db: Session, redis: Redis, ctx: TripConnecti
         )
         online_status = {}
 
+    try:
+        last_seen_map = await presence_service.get_last_seen_map(redis, ctx.trip_id, user_ids)
+    except Exception:
+        last_seen_map = {}
+
     snapshot = []
     for member in members:
         uid_str = str(member["user_id"])
         loc = locations.get(uid_str)
+        last_seen_at = last_seen_map.get(uid_str) or member.get("last_seen_at")
         snapshot.append(
             {
                 "user_id": uid_str,
@@ -363,6 +393,7 @@ async def build_trip_state_snapshot(db: Session, redis: Redis, ctx: TripConnecti
                 "speed": float(loc["speed"]) if loc and loc.get("speed") is not None else None,
                 "heading": float(loc["heading"]) if loc and loc.get("heading") is not None else None,
                 "recorded_at": loc["recorded_at"] if loc else None,
+                "last_seen_at": last_seen_at,
                 "status": "ONLINE" if online_status.get(uid_str) else "OFFLINE",
             }
         )
@@ -429,7 +460,7 @@ async def handle_group_client_message(
         recorded_at_iso = recorded_at.astimezone(timezone.utc).isoformat()
 
         try:
-            await live_state_service.set_live_location(
+            accepted_live = await live_state_service.set_live_location(
                 redis,
                 ctx.group_id,
                 ctx.user_id,
@@ -442,16 +473,17 @@ async def handle_group_client_message(
                 updated_at=recorded_at_iso,
             )
             await presence_service.mark_online(redis, ctx.group_id, ctx.user_id)
-            event = build_location_update_event(
-                user_id=ctx.user_id,
-                latitude=data.latitude,
-                longitude=data.longitude,
-                accuracy=data.accuracy,
-                speed=data.speed,
-                heading=data.heading,
-                recorded_at=recorded_at_iso,
-            )
-            await publish_event(redis, scope_id, event, exclude_user_id=str(ctx.user_id))
+            if accepted_live:
+                event = build_location_update_event(
+                    user_id=ctx.user_id,
+                    latitude=data.latitude,
+                    longitude=data.longitude,
+                    accuracy=data.accuracy,
+                    speed=data.speed,
+                    heading=data.heading,
+                    recorded_at=recorded_at_iso,
+                )
+                await publish_event(redis, scope_id, event, exclude_user_id=str(ctx.user_id))
         except Exception:
             logger.exception("Group live state update / broadcast failed for group %s", ctx.group_id)
 

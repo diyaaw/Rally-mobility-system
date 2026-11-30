@@ -27,6 +27,7 @@ for building a decent UI around this.
 """
 
 import asyncio
+from datetime import datetime, timezone
 import logging
 import uuid
 
@@ -128,11 +129,11 @@ async def trip_websocket(websocket: WebSocket, trip_id: uuid.UUID) -> None:
         logger.info("WebSocket connected: trip_id=%s user_id=%s", trip_id_str, user_id_str)
 
         try:
-            await presence_service.mark_online(redis, ctx.trip_id, ctx.user_id)
+            online_ts = await presence_service.mark_online(redis, ctx.trip_id, ctx.user_id)
             await live_state_service.add_active_user(redis, ctx.trip_id, ctx.user_id)
             if is_first_connection:
                 await publish_event(
-                    redis, trip_id_str, build_presence_update(ctx.user_id, PresenceStatus.ONLINE)
+                    redis, trip_id_str, build_presence_update(ctx.user_id, PresenceStatus.ONLINE, last_seen_at=online_ts)
                 )
 
             snapshot = await build_trip_state_snapshot(init_db, redis, ctx)
@@ -165,8 +166,14 @@ async def trip_websocket(websocket: WebSocket, trip_id: uuid.UUID) -> None:
                     timeout=float(settings.PRESENCE_TTL_SECONDS),
                 )
             except asyncio.TimeoutError:
-                logger.info("WebSocket heartbeat timeout (%ds) for trip %s user %s", settings.PRESENCE_TTL_SECONDS, trip_id_str, user_id_str)
+                logger.info("Heartbeat timeout (%ss) on trip %s for user %s", settings.PRESENCE_TTL_SECONDS, trip_id_str, user_id_str)
+                try:
+                    await websocket.send_json(build_error("IDLE_TIMEOUT", "Heartbeat timeout — marking offline."))
+                    await websocket.close(code=_CLOSE_FLOODING)
+                except Exception:
+                    pass
                 break
+            manager.touch(websocket)
             response = await handle_client_message(
                 raw=raw,
                 db=None,
@@ -201,13 +208,15 @@ async def trip_websocket(websocket: WebSocket, trip_id: uuid.UUID) -> None:
         metrics.increment("websocket_disconnects_total")
         logger.info("WebSocket disconnected: trip_id=%s user_id=%s", trip_id_str, user_id_str)
         if is_last_connection:
+            offline_ts: str | None = None
             try:
-                await presence_service.clear_presence(redis, ctx.trip_id, ctx.user_id)
+                offline_ts = await presence_service.clear_presence(redis, ctx.trip_id, ctx.user_id)
             except Exception:
                 logger.warning("Failed to clear presence on disconnect for trip %s", trip_id_str)
+                offline_ts = datetime.now(timezone.utc).isoformat()
             try:
                 await publish_event(
-                    redis, trip_id_str, build_presence_update(ctx.user_id, PresenceStatus.OFFLINE)
+                    redis, trip_id_str, build_presence_update(ctx.user_id, PresenceStatus.OFFLINE, last_seen_at=offline_ts)
                 )
             except Exception:
                 logger.exception("Failed to publish OFFLINE presence for trip %s", trip_id_str)
@@ -219,13 +228,15 @@ async def _cleanup_ws_connection(redis, trip_id_str: str, user_id_str: str, ctx,
     metrics.increment("websocket_disconnects_total")
     logger.info("WebSocket disconnected: trip_id=%s user_id=%s", trip_id_str, user_id_str)
     if is_last_connection:
+        offline_ts: str | None = None
         try:
-            await presence_service.clear_presence(redis, ctx.trip_id, ctx.user_id)
+            offline_ts = await presence_service.clear_presence(redis, ctx.trip_id, ctx.user_id)
         except Exception:
             logger.warning("Failed to clear presence on disconnect for trip %s", trip_id_str)
+            offline_ts = datetime.now(timezone.utc).isoformat()
         try:
             await publish_event(
-                redis, trip_id_str, build_presence_update(ctx.user_id, PresenceStatus.OFFLINE)
+                redis, trip_id_str, build_presence_update(ctx.user_id, PresenceStatus.OFFLINE, last_seen_at=offline_ts)
             )
         except Exception:
             logger.exception("Failed to publish OFFLINE presence for trip %s", trip_id_str)
@@ -281,10 +292,10 @@ async def group_websocket(websocket: WebSocket, group_id: uuid.UUID) -> None:
         metrics.increment("websocket_connections_total")
 
         try:
-            await presence_service.mark_online(redis, ctx.group_id, ctx.user_id)
+            online_ts = await presence_service.mark_online(redis, ctx.group_id, ctx.user_id)
             if is_first_connection:
                 await publish_event(
-                    redis, scope_str, build_presence_update(ctx.user_id, PresenceStatus.ONLINE)
+                    redis, scope_str, build_presence_update(ctx.user_id, PresenceStatus.ONLINE, last_seen_at=online_ts)
                 )
             snapshot = await build_trip_state_snapshot(init_db, redis, ctx)
             await websocket.send_json(snapshot)
@@ -307,7 +318,20 @@ async def group_websocket(websocket: WebSocket, group_id: uuid.UUID) -> None:
         consecutive_rate_limited = 0
 
         while True:
-            raw = await websocket.receive_text()
+            try:
+                raw = await asyncio.wait_for(
+                    websocket.receive_text(),
+                    timeout=float(settings.PRESENCE_TTL_SECONDS),
+                )
+            except asyncio.TimeoutError:
+                logger.info("Heartbeat timeout (%ss) on group %s for user %s", settings.PRESENCE_TTL_SECONDS, scope_str, user_id_str)
+                try:
+                    await websocket.send_json(build_error("IDLE_TIMEOUT", "Heartbeat timeout — marking offline."))
+                    await websocket.close(code=_CLOSE_FLOODING)
+                except Exception:
+                    pass
+                break
+            manager.touch(websocket)
             response = await handle_group_client_message(
                 raw=raw,
                 redis=redis,

@@ -19,6 +19,7 @@ not one per WebSocket.
 import asyncio
 import json
 import logging
+import time
 from typing import Any, Dict, Optional, Set, Union
 
 from fastapi import WebSocket
@@ -34,6 +35,8 @@ class ConnectionManager:
     def __init__(self) -> None:
         # trip_id -> user_id -> set of live WebSocket connections
         self._connections: Dict[str, Dict[str, Set[WebSocket]]] = {}
+        # id(websocket) -> monotonic timestamp of last heartbeat/message
+        self._last_activity: Dict[int, float] = {}
         # trip_id -> background task subscribing to that trip's Redis channel
         self._subscriber_tasks: Dict[str, asyncio.Task] = {}
         self._lock = asyncio.Lock()
@@ -67,16 +70,43 @@ class ConnectionManager:
             websocket = user_or_ws
             await websocket.accept()
 
+        ready_event: Optional[asyncio.Event] = None
         async with self._lock:
             trip_conns = self._connections.setdefault(trip_id, {})
             user_conns = trip_conns.setdefault(user_id, set())
             is_first_for_user = len(user_conns) == 0
             user_conns.add(websocket)
+            self._last_activity[id(websocket)] = time.monotonic()
 
             if redis is not None and hasattr(redis, "pubsub") and trip_id not in self._subscriber_tasks:
-                self._subscriber_tasks[trip_id] = asyncio.create_task(self._subscribe_loop(redis, trip_id))
+                ready_event = asyncio.Event()
+                self._subscriber_tasks[trip_id] = asyncio.create_task(
+                    self._subscribe_loop(redis, trip_id, ready_event=ready_event)
+                )
+
+        if ready_event is not None:
+            try:
+                await asyncio.wait_for(ready_event.wait(), timeout=0.5)
+            except Exception:
+                pass
 
         return is_first_for_user
+
+    def touch(self, websocket: WebSocket) -> None:
+        """Record latest heartbeat/message timestamp for an open WebSocket."""
+        self._last_activity[id(websocket)] = time.monotonic()
+
+    def has_fresh_connection(self, trip_id: Any, user_id: Any, max_idle_seconds: float) -> bool:
+        """True if this user has an active socket with activity within max_idle_seconds."""
+        conns = self._connections.get(self._s(trip_id), {}).get(self._s(user_id), set())
+        if not conns:
+            return False
+        now = time.monotonic()
+        for ws in conns:
+            last = self._last_activity.get(id(ws))
+            if last is None or (now - last) <= max_idle_seconds:
+                return True
+        return False
 
     async def disconnect(
         self,
@@ -92,6 +122,7 @@ class ConnectionManager:
         is_last_for_user = True
         stop_subscriber = False
         async with self._lock:
+            self._last_activity.pop(id(websocket), None)
             trip_conns = self._connections.get(trip_id_str)
             if trip_conns is None:
                 return True
@@ -128,6 +159,8 @@ class ConnectionManager:
             if not trip_conns:
                 return
             conns = list(trip_conns.pop(user_str, set()))
+            for ws in conns:
+                self._last_activity.pop(id(ws), None)
             if not trip_conns:
                 self._connections.pop(scope_str, None)
                 task = self._subscriber_tasks.pop(scope_str, None)
@@ -174,6 +207,7 @@ class ConnectionManager:
             trip_conns = self._connections.pop(trip_id_str, {})
             all_conns = {ws for conns in trip_conns.values() for ws in conns}
             for ws in all_conns:
+                self._last_activity.pop(id(ws), None)
                 try:
                     await ws.close(code=code)
                 except Exception:
@@ -221,18 +255,27 @@ class ConnectionManager:
             if isinstance(res, Exception):
                 logger.debug("Failed to send to a WebSocket; its own handler loop will clean it up.")
 
-    async def _subscribe_loop(self, redis: Redis, trip_id: str) -> None:
+    async def _subscribe_loop(
+        self,
+        redis: Redis,
+        trip_id: str,
+        ready_event: Optional[asyncio.Event] = None,
+    ) -> None:
         from app.core import metrics as _metrics
         from app.core.config import settings as _settings
 
         attempt = 0
         while True:
             if trip_id not in self._connections:
+                if ready_event is not None:
+                    ready_event.set()
                 return
 
             pubsub = redis.pubsub()
             try:
                 await pubsub.subscribe(trip_channel(trip_id))
+                if ready_event is not None:
+                    ready_event.set()
                 attempt = 0
                 async for raw in pubsub.listen():
                     if raw["type"] != "message":

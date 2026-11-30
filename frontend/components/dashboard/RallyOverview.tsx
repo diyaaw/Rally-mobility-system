@@ -1,7 +1,8 @@
 'use client';
 
 import { useState } from 'react';
-import { Users, MapPin, Copy, Check, Play } from 'lucide-react';
+import Link from 'next/link';
+import { Users, MapPin, Copy, Check, Play, Route } from 'lucide-react';
 import type { Group } from '@/lib/mock/types';
 
 export default function RallyOverview({ group, onStartTrip }: { group: Group; onStartTrip?: () => void }) {
@@ -48,14 +49,23 @@ export default function RallyOverview({ group, onStartTrip }: { group: Group; on
         </div>
       </div>
 
-      {onStartTrip && (
-        <button
-          onClick={onStartTrip}
-          className="w-full mt-2 py-2.5 rounded-xl bg-foreground text-background text-sm font-semibold hover:opacity-85 transition-opacity flex items-center justify-center gap-2"
+      <div className="flex flex-col gap-2 mt-2">
+        <Link
+          href="/dashboard/route"
+          className="w-full py-2.5 rounded-xl bg-rally-blue/15 border border-rally-blue/30 text-rally-blue text-sm font-semibold hover:bg-rally-blue/25 transition-colors flex items-center justify-center gap-2"
         >
-          <Play className="w-4 h-4" /> Start Trip
-        </button>
-      )}
+          <Route className="w-4 h-4" /> Plan Route & Meetup
+        </Link>
+
+        {onStartTrip && (
+          <button
+            onClick={onStartTrip}
+            className="w-full py-2.5 rounded-xl bg-foreground text-background text-sm font-semibold hover:opacity-85 transition-opacity flex items-center justify-center gap-2"
+          >
+            <Play className="w-4 h-4" /> Start Trip
+          </button>
+        )}
+      </div>
     </div>
   );
 }

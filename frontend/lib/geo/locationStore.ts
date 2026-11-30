@@ -40,6 +40,7 @@ const FAST_INTERVAL_MS = 2500;       // > 15 km/h (4.17 m/s) -> 2-3s
 const NORMAL_INTERVAL_MS = 4500;     // 5–15 km/h (1.39–4.17 m/s) -> 4-5s
 const STATIONARY_INTERVAL_MS = 12000; // < 5 km/h (< 1.39 m/s) -> 12-15s
 const MIN_DISPLACEMENT_METERS = 5;
+const MAX_ACCEPTABLE_ACCURACY_METERS = 500;
 
 function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const R = 6_371_000;
@@ -81,6 +82,7 @@ class LocationStore {
   private highAccuracy = true;
   private lastSentAt = 0;
   private lastSentCoords: { lat: number; lng: number } | null = null;
+  private lastPositionTimestamp = 0;
   private isFlushing = false;
 
   getState(): LocationStoreState {
@@ -119,6 +121,20 @@ class LocationStore {
     window.addEventListener('online', () => {
       void this.flushQueuedLocations();
     });
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          void this.flushQueuedLocations();
+          if (this.state.isTracking && !this.userStopped && 'geolocation' in navigator) {
+            navigator.geolocation.getCurrentPosition(
+              (pos) => this.handlePosition(pos),
+              () => {},
+              { enableHighAccuracy: this.highAccuracy, maximumAge: 3000, timeout: 10000 }
+            );
+          }
+        }
+      });
+    }
     if (navigator.onLine) {
       void this.flushQueuedLocations();
     }
@@ -211,49 +227,78 @@ class LocationStore {
     this.startWatch(true);
   }
 
+  startTrackingIfAllowed(): void {
+    this.ensureInitialized();
+    if (this.userStopped || this.state.isTracking) return;
+    if (this.state.permissionState === 'granted') {
+      this.startTracking();
+    }
+  }
+
+  private handlePosition(position: GeolocationPosition): void {
+    const { latitude, longitude, accuracy, speed, heading } = position.coords;
+
+    if (
+      typeof latitude !== 'number' ||
+      typeof longitude !== 'number' ||
+      !Number.isFinite(latitude) ||
+      !Number.isFinite(longitude) ||
+      latitude < -90 ||
+      latitude > 90 ||
+      longitude < -180 ||
+      longitude > 180 ||
+      (latitude === 0 && longitude === 0)
+    ) {
+      return;
+    }
+
+    const fixTimestamp = position.timestamp || Date.now();
+    // Ignore stale/out-of-order cached fixes older than our latest processed fix
+    if (this.lastPositionTimestamp > 0 && fixTimestamp < this.lastPositionTimestamp) {
+      return;
+    }
+
+    // Filter out noisy low-accuracy spikes when we already have a reasonably fresh accurate fix
+    const prevLoc = this.state.location;
+    const hasRecentAccurateFix =
+      prevLoc != null &&
+      this.state.lastUpdatedAt != null &&
+      Date.now() - this.state.lastUpdatedAt < 60_000 &&
+      (prevLoc.accuracy ?? 999) <= 150;
+    if (typeof accuracy === 'number' && Number.isFinite(accuracy) && accuracy > MAX_ACCEPTABLE_ACCURACY_METERS && hasRecentAccurateFix) {
+      return;
+    }
+
+    this.lastPositionTimestamp = fixTimestamp;
+
+    const payload: LocationData = {
+      latitude,
+      longitude,
+      accuracy,
+      speed,
+      heading,
+      timestamp: fixTimestamp,
+    };
+
+    this.setState({
+      location: payload,
+      isTracking: true,
+      gpsStatus: 'enabled',
+      permissionState: 'granted',
+      error: null,
+      errorType: null,
+      lastUpdatedAt: Date.now(),
+    });
+
+    this.dispatchLocationUpdate(payload);
+  }
+
   private startWatch(enableHighAccuracy: boolean): void {
     this.clearWatch();
     if (typeof window === 'undefined' || !('geolocation' in navigator)) return;
 
     this.watchId = navigator.geolocation.watchPosition(
-      (position) => {
-        const { latitude, longitude, accuracy, speed, heading } = position.coords;
-
-        if (
-          typeof latitude !== 'number' ||
-          typeof longitude !== 'number' ||
-          isNaN(latitude) ||
-          isNaN(longitude) ||
-          latitude < -90 ||
-          latitude > 90 ||
-          longitude < -180 ||
-          longitude > 180 ||
-          (latitude === 0 && longitude === 0)
-        ) {
-          return;
-        }
-
-        const payload: LocationData = {
-          latitude,
-          longitude,
-          accuracy,
-          speed,
-          heading,
-          timestamp: position.timestamp || Date.now(),
-        };
-
-        this.setState({
-          location: payload,
-          isTracking: true,
-          gpsStatus: 'enabled',
-          permissionState: 'granted',
-          error: null,
-          errorType: null,
-          lastUpdatedAt: Date.now(),
-        });
-
-        this.dispatchLocationUpdate(payload);
-      },
+      (position) => this.handlePosition(position),
       (err) => {
         if (err.code === err.PERMISSION_DENIED) {
           this.clearWatch();
